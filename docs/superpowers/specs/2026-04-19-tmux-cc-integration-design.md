@@ -28,7 +28,7 @@ Ghostty already has substantial scaffolding for tmux control mode:
 - `src/terminal/dcs.zig:54` — DCS hook recognizes `\x1bP1000p` and emits `.tmux = .enter`.
 - `src/termio/stream_handler.zig:74` — `tmux_viewer: ?*terminal.tmux.Viewer` on the StreamHandler; DCS commands already create/destroy the Viewer and feed it notifications.
 - `src/termio/stream_handler.zig:446` — `// TODO` at the `.windows` Viewer event. **This is the primary integration seam** — where Ghostty needs to actually create tabs/splits.
-- Build flag: `terminal.options.tmux_control_mode` (currently tied to `oniguruma`; this dependency is likely spurious and must be audited/decoupled).
+- Build flag: `terminal.options.tmux_control_mode` (synthesized from `oniguruma` in `src/terminal/build_options.zig:46`). The dependency is real — `src/terminal/tmux/control.zig` uses Oniguruma regex for parsing tmux control protocol messages. We keep the existing coupling.
 
 Everything protocol-level works. The missing pieces are: GUI spawning on layout events, a Termio backend that sources bytes from the Session instead of a PTY, multi-client size arbitration with crosshatch rendering, a status-view render mode on the controller Surface, and the bidirectional command-translation layer for Ghostty actions.
 
@@ -159,7 +159,7 @@ Where `TmuxIntegration` is `enum { off, on }`. Default `.off` for v1 (opt-in). P
 
 #### Build gate
 
-Decouple `terminal.options.tmux_control_mode` in `src/terminal/build_options.zig:46` from the `oniguruma` dependency. Audit tmux code for any regex use; if none, remove the dependency tie. Enable by default on platforms that support it.
+Use the existing `terminal.options.tmux_control_mode` build flag (synthesized from `oniguruma` in `src/terminal/build_options.zig:46`). Oniguruma is required: `src/terminal/tmux/control.zig` uses it for protocol-message parsing regex. No changes to the build flag wiring are needed. The runtime `tmux-integration` config gates the feature on top of the build flag — if Oniguruma is unavailable at build time, `tmux-integration = .on` gracefully degrades to "feature disabled, log at startup."
 
 ### Modified Surfaces
 
@@ -251,7 +251,7 @@ Trigger: `close_window` on session's Ghostty window, `close` on controller statu
 
 ## Milestones (Implementation Order)
 
-1. **M1 — Backend plumbing.** Add `.tmux` variant to `termio.backend` union. `TmuxBackend` and `Session` stubbed. Feature gate wired, `oniguruma` dependency audited and decoupled if spurious. No GUI yet — prove bytes flow to a log.
+1. **M1 — Backend plumbing.** Add `.tmux` variant to `termio.backend` union. `TmuxBackend` and `Session` stubbed. Config gate (`tmux-integration`) wired on top of the existing `tmux_control_mode` build flag. No GUI yet — prove bytes flow to a log.
 2. **M2 — Single-pane view.** Wire `stream_handler.zig:446` to create one `PaneSurface` for the first pane. No splits / tabs / diff. Prove `%output` → render and keystrokes → `send-keys` work end-to-end.
 3. **M3 — Full layout mirroring.** Layout diff → `SplitTree` ops. Window → tab. `%layout-change` / `%window-add` / `%window-close` / `%session-window-changed`. Detach cleanly.
 4. **M4 — History seeding.** `capture-pane` on attach, watermark/dedupe against first live `%output`.
@@ -278,7 +278,7 @@ Stopping at M5 is "dogfoodable." M6+ is polish.
 
 ## Open Risks
 
-- **Oniguruma decoupling:** build flag currently tied to regex dep. Must audit tmux code; if any regex use exists, keep the tie and degrade gracefully when regex is unavailable.
+- **Oniguruma availability on minimal builds:** existing build flag requires Oniguruma. Builds without it won't have tmux integration. The `tmux-integration` runtime config degrades gracefully (logs "not available in this build" if set to `.on`).
 - **Layout diff edge cases:** tmux `join-pane` across windows may break incremental `SplitTree` diffing. Fallback: full subtree rebuild on layout events that can't be incrementally applied.
 - **`%output` firehose perf:** multiple panes tailing large logs could strain per-output dispatch. May need Session-level batching if measured.
 - **SIGWINCH spam for TUIs in multi-client scenarios:** click-in-pane mitigation covers the common case; rapid focus toggling between differently-sized clients could still trigger redraw storms inside vim/emacs/etc. Debounce the claim send on the Session side if this bites.

@@ -10,28 +10,32 @@ const termio = @import("../termio.zig");
 const WRITE_REQ_PREALLOC = std.math.pow(usize, 2, 5);
 
 /// The kinds of backends.
-pub const Kind = enum { exec };
+pub const Kind = enum { exec, tmux };
 
 /// Configuration for the various backend types.
 pub const Config = union(Kind) {
     /// Exec uses posix exec to run a command with a pty.
     exec: termio.Exec.Config,
+    tmux: termio.Tmux.Config,
 };
 
 /// Backend implementations. A backend is responsible for owning the pty
 /// behavior and providing read/write capabilities.
 pub const Backend = union(Kind) {
     exec: termio.Exec,
+    tmux: termio.Tmux,
 
     pub fn deinit(self: *Backend) void {
         switch (self.*) {
             .exec => |*exec| exec.deinit(),
+            .tmux => |*tmux| tmux.deinit(),
         }
     }
 
     pub fn initTerminal(self: *Backend, t: *terminal.Terminal) void {
         switch (self.*) {
             .exec => |*exec| exec.initTerminal(t),
+            .tmux => |*tmux| tmux.initTerminal(t),
         }
     }
 
@@ -43,12 +47,14 @@ pub const Backend = union(Kind) {
     ) !void {
         switch (self.*) {
             .exec => |*exec| try exec.threadEnter(alloc, io, td),
+            .tmux => |*tmux| try tmux.threadEnter(alloc, io, td),
         }
     }
 
     pub fn threadExit(self: *Backend, td: *termio.Termio.ThreadData) void {
         switch (self.*) {
             .exec => |*exec| exec.threadExit(td),
+            .tmux => |*tmux| tmux.threadExit(td),
         }
     }
 
@@ -59,6 +65,7 @@ pub const Backend = union(Kind) {
     ) !void {
         switch (self.*) {
             .exec => |*exec| try exec.focusGained(td, focused),
+            .tmux => |*tmux| try tmux.focusGained(td, focused),
         }
     }
 
@@ -69,6 +76,7 @@ pub const Backend = union(Kind) {
     ) !void {
         switch (self.*) {
             .exec => |*exec| try exec.resize(grid_size, screen_size),
+            .tmux => |*tmux| try tmux.resize(grid_size, screen_size),
         }
     }
 
@@ -81,6 +89,7 @@ pub const Backend = union(Kind) {
     ) !void {
         switch (self.*) {
             .exec => |*exec| try exec.queueWrite(alloc, td, data, linefeed),
+            .tmux => |*tmux| try tmux.queueWrite(alloc, td, data, linefeed),
         }
     }
 
@@ -98,6 +107,12 @@ pub const Backend = union(Kind) {
                 exit_code,
                 runtime_ms,
             ),
+            .tmux => |*tmux| try tmux.childExitedAbnormally(
+                gpa,
+                t,
+                exit_code,
+                runtime_ms,
+            ),
         }
     }
 };
@@ -105,10 +120,12 @@ pub const Backend = union(Kind) {
 /// Termio thread data. See termio.ThreadData for docs.
 pub const ThreadData = union(Kind) {
     exec: termio.Exec.ThreadData,
+    tmux: termio.Tmux.ThreadData,
 
     pub fn deinit(self: *ThreadData, alloc: Allocator) void {
         switch (self.*) {
             .exec => |*exec| exec.deinit(alloc),
+            .tmux => |*tmux| tmux.deinit(alloc),
         }
     }
 
@@ -117,3 +134,16 @@ pub const ThreadData = union(Kind) {
         _ = config;
     }
 };
+
+test "Backend union accepts tmux variant" {
+    const testing = std.testing;
+    var backend: Backend = .{ .tmux = try termio.Tmux.init(testing.allocator, .{}) };
+    defer backend.deinit();
+    try testing.expectEqual(Kind.tmux, @as(Kind, backend));
+}
+
+test "ThreadData union accepts tmux variant" {
+    const testing = std.testing;
+    var td: ThreadData = .{ .tmux = .{} };
+    td.deinit(testing.allocator);
+}

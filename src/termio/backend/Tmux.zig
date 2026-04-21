@@ -15,7 +15,7 @@ const renderer = @import("../../renderer.zig");
 const terminal = @import("../../terminal/main.zig");
 const termio = @import("../../termio.zig");
 
-const log = std.log.scoped(.termio_tmux);
+const log = std.log.scoped(.io_tmux);
 
 const Tmux = @This();
 

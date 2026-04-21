@@ -443,8 +443,14 @@ pub const StreamHandler = struct {
                             ));
                         },
 
-                        .windows => {
-                            // TODO
+                        .windows => |windows| {
+                            log.info(
+                                "tmux windows updated count={d}",
+                                .{windows.len},
+                            );
+                            // M1: stub — just log. Session.onWindows() wiring
+                            // arrives in M3 when we start creating PaneSurfaces
+                            // for each window/pane.
                         },
                     }
                 }

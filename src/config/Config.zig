@@ -2780,6 +2780,16 @@ keybind: Keybinds = .{},
 /// The default value is `detect`.
 @"shell-integration": ShellIntegration = .detect,
 
+/// Enable native tmux -CC control-mode integration. When `on`, the DCS
+/// handshake from `tmux -CC attach` is recognized and Ghostty begins
+/// mirroring the tmux session. Requires a build with `oniguruma`
+/// (controls `tmux_control_mode`); without it, setting this to `on`
+/// logs a warning at startup and has no effect.
+///
+/// See docs/superpowers/specs/2026-04-19-tmux-cc-integration-design.md
+/// for the full design.
+@"tmux-integration": TmuxIntegration = .off,
+
 /// Shell integration features to enable. These require our shell integration
 /// to be loaded, either automatically via shell-integration or manually.
 ///
@@ -8606,6 +8616,11 @@ pub const ShellIntegration = enum {
     zsh,
 };
 
+pub const TmuxIntegration = enum {
+    off,
+    on,
+};
+
 /// Shell integration features
 pub const ShellIntegrationFeatures = packed struct {
     cursor: bool = true,
@@ -10852,4 +10867,23 @@ test "compatibility: window new-window" {
             cfg.@"macos-dock-drop-behavior",
         );
     }
+}
+
+test "tmux-integration defaults to off" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    var cfg = try Config.default(alloc);
+    defer cfg.deinit();
+    try testing.expectEqual(TmuxIntegration.off, cfg.@"tmux-integration");
+}
+
+test "tmux-integration field can be set to on" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    var cfg = try Config.default(alloc);
+    defer cfg.deinit();
+    cfg.@"tmux-integration" = .on;
+    try testing.expectEqual(TmuxIntegration.on, cfg.@"tmux-integration");
 }

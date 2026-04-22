@@ -251,7 +251,7 @@ Trigger: `close_window` on session's Ghostty window, `close` on controller statu
 
 ## Milestones (Implementation Order)
 
-1. **M1 — Backend plumbing.** Add `.tmux` variant to `termio.backend` union. `TmuxBackend` and `Session` stubbed. Config gate (`tmux-integration`) wired on top of the existing `tmux_control_mode` build flag. No GUI yet — prove bytes flow to a log.
+1. **✅ M1 — Backend plumbing.** Add `.tmux` variant to `termio.backend` union. `TmuxBackend` and `Session` stubbed. Config gate (`tmux-integration`) wired on top of the existing `tmux_control_mode` build flag. No GUI yet — prove bytes flow to a log. *(Completed 2026-04-21; see commits 81b618dec..151282d2d.)*
 2. **M2 — Single-pane view.** Wire `stream_handler.zig:446` to create one `PaneSurface` for the first pane. No splits / tabs / diff. Prove `%output` → render and keystrokes → `send-keys` work end-to-end.
 3. **M3 — Full layout mirroring.** Layout diff → `SplitTree` ops. Window → tab. `%layout-change` / `%window-add` / `%window-close` / `%session-window-changed`. Detach cleanly.
 4. **M4 — History seeding.** `capture-pane` on attach, watermark/dedupe against first live `%output`.

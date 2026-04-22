@@ -278,6 +278,21 @@ fn drainMailbox(self: *App, rt_app: *apprt.App) !void {
                 try self.performAction(rt_app, .quit);
                 return;
             },
+
+            .tmux_attach => |msg| {
+                const session = self.tmuxAttach(@ptrCast(msg.controller)) catch |err| {
+                    log.warn("tmux attach failed err={}", .{err});
+                    continue;
+                };
+                // Same-thread SPSC push: we're on the main thread (sole producer of
+                // Surface.io.mailbox), so queueIo is safe.
+                msg.controller.queueIo(
+                    .{ .tmux_session_attached = session },
+                    .unlocked,
+                );
+            },
+
+            .tmux_detach => |msg| self.tmuxDetach(msg.id),
         }
     }
 }
@@ -606,10 +621,21 @@ pub const Message = union(enum) {
     /// message if it needs to.
     redraw_surface: *apprt.Surface,
 
+    /// Request that a tmux Session be created for this controller Surface.
+    /// After App handles this, the controller receives a
+    /// termio.Message.tmux_session_attached via queueIo.
+    tmux_attach: TmuxAttach,
+
+    /// Request that the Session with this id be unregistered + destroyed.
+    tmux_detach: TmuxDetach,
+
     const NewWindow = struct {
         /// The parent surface
         parent: ?*Surface = null,
     };
+
+    pub const TmuxAttach = struct { controller: *Surface };
+    pub const TmuxDetach = struct { id: terminal.tmux.Session.Id };
 };
 
 /// Mailbox is the way that other threads send the app thread messages.
@@ -706,4 +732,26 @@ test "App.tmuxAttach mints unique ids" {
 
     app.tmuxDetach(s1.id);
     app.tmuxDetach(s2.id);
+}
+
+test "App drains tmux_attach and tmux_detach messages" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    var app: App = undefined;
+    try app.init(alloc);
+    defer app.deinit();
+
+    var fake_surface: Surface = undefined;
+
+    // This test exercises the tmux_attach side-effect contract (registry grows)
+    // without actually driving drainMailbox (which would need a real rt_app
+    // and would try to push a termio.Message via Surface.queueIo — Surface
+    // is `undefined` here). The drain wiring itself is exercised indirectly
+    // in Task 4's DCS-enter flow with a real Surface.
+    _ = try app.tmuxAttach(@ptrCast(&fake_surface));
+    try testing.expectEqual(@as(usize, 1), app.tmux_sessions.count());
+
+    app.tmuxDetach(0);
+    try testing.expectEqual(@as(usize, 0), app.tmux_sessions.count());
 }

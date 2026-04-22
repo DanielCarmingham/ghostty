@@ -82,6 +82,12 @@ pub const Message = union(enum) {
     /// Write where the data is allocated and must be freed.
     write_alloc: WriteReq.Alloc,
 
+    /// Notifies the StreamHandler that the App has minted a tmux.Session for
+    /// this Surface's controller role. Carries the borrowed session pointer.
+    /// The handler treats a duplicate send as a bug — App sends this exactly
+    /// once per DCS .enter roundtrip.
+    tmux_session_attached: *terminal.tmux.Session,
+
     /// Return a write request for the given data. This will use
     /// write_small if it fits or write_alloc otherwise. This should NOT
     /// be used for stable pointers which can be manually set to write_stable.

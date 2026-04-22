@@ -351,6 +351,10 @@ fn drainMailbox(
                     self.flags.linefeed_mode,
                 );
             },
+            .tmux_session_attached => |session| {
+                _ = session;
+                // M2a Task 4 wires this to stream_handler.tmux_session.
+            },
         }
     }
 

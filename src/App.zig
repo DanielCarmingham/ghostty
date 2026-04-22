@@ -15,6 +15,7 @@ const Config = configpkg.Config;
 const BlockingQueue = @import("datastruct/main.zig").BlockingQueue;
 const renderer = @import("renderer.zig");
 const font = @import("font/main.zig");
+const terminal = @import("terminal/main.zig");
 
 const log = std.log.scoped(.app);
 
@@ -69,6 +70,12 @@ config_conditional_state: configpkg.ConditionalState,
 /// if they are the first surface.
 first: bool = true,
 
+/// Tmux -CC sessions currently attached. Keyed by locally-minted Session.Id.
+tmux_sessions: std.AutoHashMapUnmanaged(terminal.tmux.Session.Id, *terminal.tmux.Session) = .{},
+
+/// Next session id to mint. Monotonic, never reused.
+next_tmux_session_id: terminal.tmux.Session.Id = 0,
+
 pub const CreateError = Allocator.Error || font.SharedGridSet.InitError;
 
 /// Create a new app instance. This returns a stable pointer to the app
@@ -99,10 +106,21 @@ pub fn init(
         .mailbox = .{},
         .font_grid_set = font_grid_set,
         .config_conditional_state = .{},
+        .tmux_sessions = .{},
+        .next_tmux_session_id = 0,
     };
 }
 
 pub fn deinit(self: *App) void {
+    // Tear down any still-attached tmux sessions. In well-behaved shutdown
+    // the user has closed all surfaces already; this is defensive.
+    var tmux_it = self.tmux_sessions.valueIterator();
+    while (tmux_it.next()) |session_ptr| {
+        session_ptr.*.deinit();
+        self.alloc.destroy(session_ptr.*);
+    }
+    self.tmux_sessions.deinit(self.alloc);
+
     // Clean up all our surfaces
     for (self.surfaces.items) |surface| surface.deinit();
     self.surfaces.deinit(self.alloc);
@@ -602,3 +620,15 @@ pub const Wasm = if (!builtin.target.isWasm()) struct {} else struct {
     //     }
     // }
 };
+
+test "App tmux_sessions starts empty" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    var app: App = undefined;
+    try app.init(alloc);
+    defer app.deinit();
+
+    try testing.expectEqual(@as(usize, 0), app.tmux_sessions.count());
+    try testing.expectEqual(@as(u32, 0), app.next_tmux_session_id);
+}

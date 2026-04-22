@@ -53,6 +53,10 @@ pub const StreamHandler = struct {
     /// The color reporting format for OSC requests.
     osc_color_report_format: configpkg.Config.OSCColorReportFormat,
 
+    /// Runtime toggle for tmux -CC integration. M2a+ reads this on DCS .enter
+    /// to decide whether to create a Session.
+    tmux_integration: configpkg.Config.TmuxIntegration,
+
     /// The clipboard write access configuration.
     clipboard_write: configpkg.ClipboardAccess,
 
@@ -72,6 +76,13 @@ pub const StreamHandler = struct {
 
     /// The tmux control mode viewer state.
     tmux_viewer: if (tmux_enabled) ?*terminal.tmux.Viewer else void = if (tmux_enabled) null else {},
+
+    /// The tmux Session pointer (non-null between DCS .enter and .exit once
+    /// the App has replied with termio.Message.tmux_session_attached).
+    /// Nullable because the App reply is asynchronous — we set null on DCS
+    /// .enter and populate it when the roundtrip completes.
+    tmux_session: if (tmux_enabled) ?*terminal.tmux.Session else void =
+        if (tmux_enabled) null else {},
 
     /// This is set to true when a message was written to the termio
     /// mailbox. This can be used by callers to determine if they need
@@ -108,6 +119,7 @@ pub const StreamHandler = struct {
     /// Change the configuration for this handler.
     pub fn changeConfig(self: *StreamHandler, config: *termio.DerivedConfig) void {
         self.osc_color_report_format = config.osc_color_report_format;
+        self.tmux_integration = config.tmux_integration;
         self.clipboard_write = config.clipboard_write;
         self.enquiry_response = config.enquiry_response;
         self.default_cursor_style = config.cursor_style;
@@ -394,22 +406,47 @@ pub const StreamHandler = struct {
 
                 switch (tmux) {
                     .enter => {
-                        // Setup our viewer state
+                        // Config gate.
+                        if (self.tmux_integration == .off) {
+                            log.info("tmux control mode detected but tmux-integration=off; ignoring", .{});
+                            break :tmux;
+                        }
+
+                        // Setup viewer state (existing behavior).
                         assert(self.tmux_viewer == null);
                         const viewer = try self.alloc.create(terminal.tmux.Viewer);
                         errdefer self.alloc.destroy(viewer);
                         viewer.* = try .init(self.alloc);
                         errdefer viewer.deinit();
                         self.tmux_viewer = viewer;
+
+                        // Request Session creation on the App thread. The App
+                        // pushes back a termio.Message.tmux_session_attached that
+                        // Thread.zig forwards to this handler's tmux_session field.
+                        _ = self.surface_mailbox.app.push(
+                            .{ .tmux_attach = .{ .controller = self.surface_mailbox.surface } },
+                            .{ .instant = {} },
+                        );
                         break :tmux;
                     },
 
                     .exit => {
-                        // Free our viewer state if we have one
+                        // Free viewer state (existing behavior).
                         if (self.tmux_viewer) |viewer| {
                             viewer.deinit();
                             self.alloc.destroy(viewer);
                             self.tmux_viewer = null;
+                        }
+
+                        // Request Session teardown. If tmux_session is still null
+                        // (DCS .exit arrived before the App reply), the App ignores
+                        // the detach since no matching id is registered (idempotent).
+                        if (self.tmux_session) |session| {
+                            _ = self.surface_mailbox.app.push(
+                                .{ .tmux_detach = .{ .id = session.id } },
+                                .{ .instant = {} },
+                            );
+                            self.tmux_session = null;
                         }
 
                         // And always break since we assert below
@@ -1560,3 +1597,15 @@ pub const StreamHandler = struct {
         self.surfaceMessageWriter(.{ .progress_report = report });
     }
 };
+
+test "StreamHandler tmux_session field exists" {
+    if (comptime !StreamHandler.tmux_enabled) return;
+    const found = comptime blk: {
+        const fields = @typeInfo(StreamHandler).@"struct".fields;
+        for (fields) |f| {
+            if (std.mem.eql(u8, f.name, "tmux_session")) break :blk true;
+        }
+        break :blk false;
+    };
+    try std.testing.expect(found);
+}

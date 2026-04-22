@@ -252,7 +252,10 @@ Trigger: `close_window` on session's Ghostty window, `close` on controller statu
 ## Milestones (Implementation Order)
 
 1. **✅ M1 — Backend plumbing.** Add `.tmux` variant to `termio.backend` union. `TmuxBackend` and `Session` stubbed. Config gate (`tmux-integration`) wired on top of the existing `tmux_control_mode` build flag. No GUI yet — prove bytes flow to a log. *(Completed 2026-04-21; see commits 81b618dec..151282d2d.)*
-2. **M2 — Single-pane view.** Wire `stream_handler.zig:446` to create one `PaneSurface` for the first pane. No splits / tabs / diff. Prove `%output` → render and keystrokes → `send-keys` work end-to-end.
+2. **M2 — Single-pane view.** Broken into three sub-milestones:
+   - **✅ M2a — Session lifecycle & ownership.** `App.tmux_sessions` registry, `tmuxAttach` / `tmuxDetach` methods, `App.Message.tmux_attach` / `tmux_detach` + drain handlers, `termio.Message.tmux_session_attached`, StreamHandler DCS gate + Session pointer hold. *(Completed 2026-04-22; commits `d8214b272..4150af825`.)*
+   - **M2b — Single PaneSurface creation.** apprt action + Surface branch to construct a `.tmux` backend; Session.onWindows spawns the first pane as a new Ghostty window. **Must address the M2a attach/exit race** (see "Open Risks / M2b Inheritance" below).
+   - **M2c — Byte flow.** `%output` → render; keystrokes → `send-keys` on controller PTY.
 3. **M3 — Full layout mirroring.** Layout diff → `SplitTree` ops. Window → tab. `%layout-change` / `%window-add` / `%window-close` / `%session-window-changed`. Detach cleanly.
 4. **M4 — History seeding.** `capture-pane` on attach, watermark/dedupe against first live `%output`.
 5. **M5 — Sizing and crosshatch.** `refresh-client -C` on click-in-pane. `window-size latest`. `drawCrosshatch()` primitive. Authoritative-size clamping.
@@ -278,6 +281,7 @@ Stopping at M5 is "dogfoodable." M6+ is polish.
 
 ## Open Risks
 
+- **M2b Inheritance: attach/exit race produces orphaned Session.** When DCS `.exit` fires before the App's reply to `tmux_attach` arrives (= the pathological case where a user types `tmux -CC attach` and then immediately exits tmux, or tmux errors out mid-handshake), the sequence is: (1) `.enter` pushes `tmux_attach` to App, (2) `.exit` fires with `tmux_session` still null so no detach is sent, (3) App drains `tmux_attach` and registers the Session, (4) App pushes `tmux_session_attached` back, (5) Thread.zig sets `stream_handler.tmux_session = session`, but there's no viewer left and no subsequent DCS event to trigger cleanup — the Session leaks until `App.deinit`. **Fix for M2b:** in Thread.zig's `.tmux_session_attached` handler, check if `tmux_viewer == null`; if so, immediately push `.tmux_detach` back to the App. Document and test the race case.
 - **Oniguruma availability on minimal builds:** existing build flag requires Oniguruma. Builds without it won't have tmux integration. The `tmux-integration` runtime config degrades gracefully (logs "not available in this build" if set to `.on`).
 - **Layout diff edge cases:** tmux `join-pane` across windows may break incremental `SplitTree` diffing. Fallback: full subtree rebuild on layout events that can't be incrementally applied.
 - **`%output` firehose perf:** multiple panes tailing large logs could strain per-output dispatch. May need Session-level batching if measured.

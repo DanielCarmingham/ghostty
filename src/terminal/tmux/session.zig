@@ -19,7 +19,7 @@ const Allocator = std.mem.Allocator;
 const Session = @This();
 
 /// Locally-minted session id, unique within the App process.
-/// M1: always 0 until App.tmux_sessions is added in M3.
+/// Assigned by App.tmuxAttach (M2a); monotonic, never reused.
 pub const Id = u32;
 
 alloc: Allocator,

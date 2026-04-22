@@ -306,6 +306,35 @@ fn redrawSurface(
     );
 }
 
+/// Create a new tmux Session bound to `controller` and register it.
+/// Returns a borrowed pointer; the App retains ownership and will
+/// `deinit` + destroy it when `tmuxDetach` is called with its id
+/// (or when the App itself deinits, defensively).
+pub fn tmuxAttach(
+    self: *App,
+    controller: *anyopaque,
+) !*terminal.tmux.Session {
+    const id = self.next_tmux_session_id;
+    self.next_tmux_session_id += 1;
+
+    const session = try self.alloc.create(terminal.tmux.Session);
+    errdefer self.alloc.destroy(session);
+    session.* = try terminal.tmux.Session.init(self.alloc, id, controller);
+    errdefer session.deinit();
+
+    try self.tmux_sessions.put(self.alloc, id, session);
+    return session;
+}
+
+/// Unregister and destroy the Session with the given id. No-op if not
+/// found (idempotent: detach can race with controller-surface close,
+/// or may be called after the defensive App.deinit teardown).
+pub fn tmuxDetach(self: *App, id: terminal.tmux.Session.Id) void {
+    const kv = self.tmux_sessions.fetchRemove(id) orelse return;
+    kv.value.deinit();
+    self.alloc.destroy(kv.value);
+}
+
 /// Create a new window
 pub fn newWindow(self: *App, rt_app: *apprt.App, msg: Message.NewWindow) !void {
     const target: apprt.Target = target: {
@@ -631,4 +660,41 @@ test "App tmux_sessions starts empty" {
 
     try testing.expectEqual(@as(usize, 0), app.tmux_sessions.count());
     try testing.expectEqual(@as(u32, 0), app.next_tmux_session_id);
+}
+
+test "App.tmuxAttach registers a new Session" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    var app: App = undefined;
+    try app.init(alloc);
+    defer app.deinit();
+
+    // Controller pointer is stored opaque; it's never dereferenced in M2a.
+    var fake_surface: u8 = 0;
+    const session = try app.tmuxAttach(@ptrCast(&fake_surface));
+    try testing.expectEqual(@as(usize, 1), app.tmux_sessions.count());
+    try testing.expectEqual(@as(terminal.tmux.Session.Id, 0), session.id);
+
+    app.tmuxDetach(session.id);
+    try testing.expectEqual(@as(usize, 0), app.tmux_sessions.count());
+}
+
+test "App.tmuxAttach mints unique ids" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    var app: App = undefined;
+    try app.init(alloc);
+    defer app.deinit();
+
+    var fake_surface: u8 = 0;
+    const s1 = try app.tmuxAttach(@ptrCast(&fake_surface));
+    const s2 = try app.tmuxAttach(@ptrCast(&fake_surface));
+    try testing.expect(s1.id != s2.id);
+    try testing.expectEqual(@as(terminal.tmux.Session.Id, 0), s1.id);
+    try testing.expectEqual(@as(terminal.tmux.Session.Id, 1), s2.id);
+
+    app.tmuxDetach(s1.id);
+    app.tmuxDetach(s2.id);
 }

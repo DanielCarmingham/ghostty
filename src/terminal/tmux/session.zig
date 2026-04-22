@@ -22,11 +22,17 @@ const Session = @This();
 /// Assigned by App.tmuxAttach (M2a); monotonic, never reused.
 pub const Id = u32;
 
+/// Type-erased pointer to the controller Surface (the one running tmux -CC attach).
+/// Stored as *anyopaque because Surface can't be imported here due to module layering.
+/// The App is responsible for casting it back when dispatching session events.
+/// M2a: unused beyond being carried; M2b onward reads it.
+controller_surface: *anyopaque,
 alloc: Allocator,
 id: Id,
 
-pub fn init(alloc: Allocator, id: Id) !Session {
+pub fn init(alloc: Allocator, id: Id, controller_surface: *anyopaque) !Session {
     return .{
+        .controller_surface = controller_surface,
         .alloc = alloc,
         .id = id,
     };
@@ -41,14 +47,16 @@ pub fn deinit(self: *Session) void {
 
 test "Session init/deinit" {
     const testing = std.testing;
-    var session = try Session.init(testing.allocator, 0);
+    var dummy: u8 = 0;
+    var session = try Session.init(testing.allocator, 0, @ptrCast(&dummy));
     defer session.deinit();
     try testing.expectEqual(@as(Id, 0), session.id);
 }
 
 test "Session id carried through" {
     const testing = std.testing;
-    var session = try Session.init(testing.allocator, 42);
+    var dummy: u8 = 0;
+    var session = try Session.init(testing.allocator, 42, @ptrCast(&dummy));
     defer session.deinit();
     try testing.expectEqual(@as(Id, 42), session.id);
 }

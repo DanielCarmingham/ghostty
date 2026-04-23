@@ -770,6 +770,17 @@ pub const Application = extern struct {
             .search_total => Action.searchTotal(target, value),
             .search_selected => Action.searchSelected(target, value),
 
+            .tmux_new_window => {
+                // Real implementation in Task 6. For now, log + return false so
+                // the build compiles.
+                log.warn(
+                    "tmux_new_window GTK handler not yet implemented (M2b Task 6); " ++
+                        "session_id={d} pane_id={d}",
+                    .{ value.session_id, value.pane_id },
+                );
+                return false;
+            },
+
             // Unimplemented
             .secure_input,
             .close_all_windows,

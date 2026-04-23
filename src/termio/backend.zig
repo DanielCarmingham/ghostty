@@ -147,7 +147,18 @@ pub const ThreadData = union(Kind) {
 
 test "Backend union accepts tmux variant" {
     const testing = std.testing;
-    var backend: Backend = .{ .tmux = try termio.Tmux.init(testing.allocator, .{}) };
+    var dummy_surface: u8 = 0;
+    var session = try terminal.tmux.Session.init(
+        testing.allocator,
+        0,
+        @ptrCast(&dummy_surface),
+    );
+    defer session.deinit();
+
+    var backend: Backend = .{ .tmux = try termio.Tmux.init(testing.allocator, .{
+        .session = &session,
+        .pane_id = 0,
+    }) };
     defer backend.deinit();
     try testing.expectEqual(Kind.tmux, @as(Kind, backend));
 }

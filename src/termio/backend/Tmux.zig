@@ -145,10 +145,14 @@ pub fn childExitedAbnormally(
 test "Tmux init stores session + pane_id" {
     const testing = std.testing;
     var dummy_surface: u8 = 0;
+    var dummy_queue: u8 = 0;
+    var dummy_rt: u8 = 0;
     var session = try terminal.tmux.Session.init(
         testing.allocator,
         0,
         @ptrCast(&dummy_surface),
+        @ptrCast(&dummy_queue),
+        @ptrCast(&dummy_rt),
     );
     defer session.deinit();
 

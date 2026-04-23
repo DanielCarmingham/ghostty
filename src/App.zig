@@ -280,7 +280,7 @@ fn drainMailbox(self: *App, rt_app: *apprt.App) !void {
             },
 
             .tmux_attach => |msg| {
-                const session = self.tmuxAttach(@ptrCast(msg.controller)) catch |err| {
+                const session = self.tmuxAttach(@ptrCast(msg.controller), rt_app) catch |err| {
                     log.warn("tmux attach failed err={}", .{err});
                     continue;
                 };
@@ -293,6 +293,25 @@ fn drainMailbox(self: *App, rt_app: *apprt.App) !void {
             },
 
             .tmux_detach => |msg| self.tmuxDetach(msg.id),
+
+            .tmux_new_window_request => |msg| {
+                const result = rt_app.performAction(
+                    .{ .app = {} },
+                    .tmux_new_window,
+                    .{ .session_id = msg.session_id, .pane_id = msg.pane_id },
+                ) catch |err| {
+                    log.warn("tmux_new_window performAction failed err={}", .{err});
+                    continue;
+                };
+                if (!result) {
+                    log.warn(
+                        "tmux_new_window action declined by apprt " ++
+                            "(macOS stub? run on Linux/GTK for full integration) " ++
+                            "session_id={d} pane_id={d}",
+                        .{ msg.session_id, msg.pane_id },
+                    );
+                }
+            },
         }
     }
 }
@@ -325,16 +344,26 @@ fn redrawSurface(
 /// Returns a borrowed pointer; the App retains ownership and will
 /// `deinit` + destroy it when `tmuxDetach` is called with its id
 /// (or when the App itself deinits, defensively).
+///
+/// `rt_app` is stored opaquely in the Session so that onWindows can
+/// post messages back to the main thread's mailbox with proper wakeup.
 pub fn tmuxAttach(
     self: *App,
     controller: *anyopaque,
+    rt_app: *apprt.App,
 ) !*terminal.tmux.Session {
     const id = self.next_tmux_session_id;
     self.next_tmux_session_id += 1;
 
     const session = try self.alloc.create(terminal.tmux.Session);
     errdefer self.alloc.destroy(session);
-    session.* = try terminal.tmux.Session.init(self.alloc, id, controller);
+    session.* = try terminal.tmux.Session.init(
+        self.alloc,
+        id,
+        controller,
+        @ptrCast(&self.mailbox),
+        @ptrCast(rt_app),
+    );
     errdefer session.deinit();
 
     try self.tmux_sessions.put(self.alloc, id, session);
@@ -620,6 +649,11 @@ pub const Message = union(enum) {
     /// Request that the Session with this id be unregistered + destroyed.
     tmux_detach: TmuxDetach,
 
+    /// Request that the main thread issue a `.tmux_new_window` apprt action
+    /// for the given session/pane. Posted by Session.onWindows from the IO
+    /// thread; drained by App.drainMailbox on the main thread.
+    tmux_new_window_request: TmuxNewWindowRequest,
+
     const NewWindow = struct {
         /// The parent surface
         parent: ?*Surface = null,
@@ -627,6 +661,10 @@ pub const Message = union(enum) {
 
     pub const TmuxAttach = struct { controller: *Surface };
     pub const TmuxDetach = struct { id: terminal.tmux.Session.Id };
+    pub const TmuxNewWindowRequest = struct {
+        session_id: terminal.tmux.Session.Id,
+        pane_id: u32,
+    };
 };
 
 /// Mailbox is the way that other threads send the app thread messages.
@@ -697,8 +735,10 @@ test "App.tmuxAttach registers a new Session" {
     defer app.deinit();
 
     // Controller pointer is stored opaque; it's never dereferenced in M2a.
+    // rt_app pointer is stored opaque in the Session; not dereferenced in tests.
     var fake_surface: u8 = 0;
-    const session = try app.tmuxAttach(@ptrCast(&fake_surface));
+    var fake_rt: u8 = 0;
+    const session = try app.tmuxAttach(@ptrCast(&fake_surface), @ptrCast(&fake_rt));
     try testing.expectEqual(@as(usize, 1), app.tmux_sessions.count());
     try testing.expectEqual(@as(terminal.tmux.Session.Id, 0), session.id);
 
@@ -715,8 +755,9 @@ test "App.tmuxAttach mints unique ids" {
     defer app.deinit();
 
     var fake_surface: u8 = 0;
-    const s1 = try app.tmuxAttach(@ptrCast(&fake_surface));
-    const s2 = try app.tmuxAttach(@ptrCast(&fake_surface));
+    var fake_rt: u8 = 0;
+    const s1 = try app.tmuxAttach(@ptrCast(&fake_surface), @ptrCast(&fake_rt));
+    const s2 = try app.tmuxAttach(@ptrCast(&fake_surface), @ptrCast(&fake_rt));
     try testing.expect(s1.id != s2.id);
     try testing.expectEqual(@as(terminal.tmux.Session.Id, 0), s1.id);
     try testing.expectEqual(@as(terminal.tmux.Session.Id, 1), s2.id);
@@ -734,13 +775,14 @@ test "App drains tmux_attach and tmux_detach messages" {
     defer app.deinit();
 
     var fake_surface: Surface = undefined;
+    var fake_rt: u8 = 0;
 
     // This test exercises the tmux_attach side-effect contract (registry grows)
     // without actually driving drainMailbox (which would need a real rt_app
     // and would try to push a termio.Message via Surface.queueIo — Surface
     // is `undefined` here). The drain wiring itself is exercised indirectly
     // in Task 4's DCS-enter flow with a real Surface.
-    _ = try app.tmuxAttach(@ptrCast(&fake_surface));
+    _ = try app.tmuxAttach(@ptrCast(&fake_surface), @ptrCast(&fake_rt));
     try testing.expectEqual(@as(usize, 1), app.tmux_sessions.count());
 
     app.tmuxDetach(0);

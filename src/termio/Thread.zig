@@ -352,7 +352,20 @@ fn drainMailbox(
                 );
             },
             .tmux_session_attached => |session| {
-                io.terminal_stream.handler.tmux_session = session;
+                const handler = &io.terminal_stream.handler;
+                if (handler.tmux_viewer == null) {
+                    // Race: DCS .exit already ran and cleared the viewer. Session
+                    // was created by App but we can't use it now. Immediately
+                    // detach to prevent leaking it in App.tmux_sessions.
+                    //
+                    // Known race from M2a; see spec "Open Risks → M2b Inheritance".
+                    _ = handler.surface_mailbox.app.push(
+                        .{ .tmux_detach = .{ .id = session.id } },
+                        .{ .instant = {} },
+                    );
+                    return;
+                }
+                handler.tmux_session = session;
             },
         }
     }

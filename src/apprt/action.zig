@@ -343,6 +343,12 @@ pub const Action = union(Key) {
     /// otherwise the terminal-set title.
     copy_title_to_clipboard,
 
+    /// Create a new Ghostty window bound to a tmux Session's pane.
+    /// The resulting Surface uses a `.tmux` Termio backend instead of
+    /// spawning a subprocess. M2b+: used by Session.onWindows to
+    /// realize tmux panes as Ghostty surfaces.
+    tmux_new_window: TmuxNewWindow,
+
     /// Sync with: ghostty_action_tag_e
     pub const Key = enum(c_int) {
         quit,
@@ -410,6 +416,7 @@ pub const Action = union(Key) {
         search_selected,
         readonly,
         copy_title_to_clipboard,
+        tmux_new_window,
 
         test "ghostty.h Action.Key" {
             try lib.checkGhosttyHEnum(Key, "GHOSTTY_ACTION_");
@@ -1000,6 +1007,14 @@ pub const SearchSelected = struct {
             .selected = if (self.selected) |s| @intCast(s) else -1,
         };
     }
+};
+
+/// Payload for the tmux_new_window action.
+pub const TmuxNewWindow = extern struct {
+    /// Locally-minted Session.Id (see App.tmux_sessions).
+    session_id: u32,
+    /// tmux pane id for the pane this window represents.
+    pane_id: u32,
 };
 
 test {

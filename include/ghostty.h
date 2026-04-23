@@ -847,6 +847,12 @@ typedef struct {
   ssize_t selected;
 } ghostty_action_search_selected_s;
 
+// apprt.action.TmuxNewWindow
+typedef struct {
+  uint32_t session_id;
+  uint32_t pane_id;
+} ghostty_action_tmux_new_window_s;
+
 // terminal.Scrollbar
 typedef struct {
   uint64_t total;
@@ -921,6 +927,7 @@ typedef enum {
   GHOSTTY_ACTION_SEARCH_SELECTED,
   GHOSTTY_ACTION_READONLY,
   GHOSTTY_ACTION_COPY_TITLE_TO_CLIPBOARD,
+  GHOSTTY_ACTION_TMUX_NEW_WINDOW,
 } ghostty_action_tag_e;
 
 typedef union {
@@ -962,6 +969,7 @@ typedef union {
   ghostty_action_search_total_s search_total;
   ghostty_action_search_selected_s search_selected;
   ghostty_action_readonly_e readonly;
+  ghostty_action_tmux_new_window_s tmux_new_window;
 } ghostty_action_u;
 
 typedef struct {

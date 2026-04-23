@@ -670,22 +670,234 @@ pub fn init(
         });
         errdefer io_exec.deinit();
 
-        // Initialize our IO mailbox
-        var io_mailbox = try termio.Mailbox.initSPSC(alloc);
-        errdefer io_mailbox.deinit(alloc);
-
-        try termio.Termio.init(&self.io, alloc, .{
-            .size = size,
-            .full_config = config,
-            .config = try termio.Termio.DerivedConfig.init(alloc, config),
-            .backend = .{ .exec = io_exec },
-            .mailbox = io_mailbox,
-            .renderer_state = &self.renderer_state,
-            .renderer_wakeup = render_thread.wakeup,
-            .renderer_mailbox = render_thread.mailbox,
-            .surface_mailbox = .{ .surface = self, .app = app_mailbox },
-        });
+        try self.initInternal(
+            alloc,
+            config,
+            app,
+            rt_app,
+            rt_surface,
+            render_thread,
+            app_mailbox,
+            size,
+            &renderer_impl,
+            command,
+            .{ .exec = io_exec },
+        );
     }
+}
+
+pub fn initTmux(
+    self: *Surface,
+    alloc: Allocator,
+    config_original: *const configpkg.Config,
+    app: *App,
+    rt_app: *apprt.runtime.App,
+    rt_surface: *apprt.runtime.Surface,
+    tmux_session: *terminal.tmux.Session,
+    tmux_pane_id: u32,
+) !void {
+    // Apply our conditional state. If we fail to apply the conditional state
+    // then we log and attempt to move forward with the old config.
+    var config_: ?configpkg.Config = config_original.changeConditionalState(
+        app.config_conditional_state,
+    ) catch |err| err: {
+        log.warn("failed to apply conditional state to config err={}", .{err});
+        break :err null;
+    };
+    defer if (config_) |*c| c.deinit();
+
+    // We want a config pointer for everything so we get that either
+    // based on our conditional state or the original config.
+    const config: *const configpkg.Config = if (config_) |*c| config: {
+        // We want to preserve our original working directory. We
+        // don't need to dupe memory here because termio will derive
+        // it. We preserve this so directory inheritance works.
+        c.@"working-directory" = config_original.@"working-directory";
+        break :config c;
+    } else config_original;
+
+    // Get our configuration
+    var derived_config = try DerivedConfig.init(alloc, config);
+    errdefer derived_config.deinit();
+
+    // Initialize our renderer with our initialized surface.
+    try Renderer.surfaceInit(rt_surface);
+
+    // Determine our DPI configurations so we can properly configure
+    // font points to pixels and handle other high-DPI scaling factors.
+    const content_scale = try rt_surface.getContentScale();
+    const x_dpi = content_scale.x * font.face.default_dpi;
+    const y_dpi = content_scale.y * font.face.default_dpi;
+    log.debug("xscale={} yscale={} xdpi={} ydpi={}", .{
+        content_scale.x,
+        content_scale.y,
+        x_dpi,
+        y_dpi,
+    });
+
+    // The font size we desire along with the DPI determined for the surface
+    const font_size: font.face.DesiredSize = .{
+        .points = config.@"font-size",
+        .xdpi = @intFromFloat(x_dpi),
+        .ydpi = @intFromFloat(y_dpi),
+    };
+
+    // Setup our font group. This will reuse an existing font group if
+    // it was already loaded.
+    const font_grid_key, const font_grid = try app.font_grid_set.ref(
+        &derived_config.font,
+        font_size,
+    );
+
+    // Build our size struct which has all the sizes we need.
+    const size: rendererpkg.Size = size: {
+        var size: rendererpkg.Size = .{
+            .screen = screen: {
+                const surface_size = try rt_surface.getSize();
+                break :screen .{
+                    .width = surface_size.width,
+                    .height = surface_size.height,
+                };
+            },
+
+            .cell = font_grid.cellSize(),
+            .padding = .{},
+        };
+
+        const explicit: rendererpkg.Padding = derived_config.scaledPadding(
+            x_dpi,
+            y_dpi,
+        );
+        if (derived_config.window_padding_balance) {
+            size.balancePadding(explicit);
+        } else {
+            size.padding = explicit;
+        }
+
+        break :size size;
+    };
+
+    // Create our terminal grid with the initial size
+    const app_mailbox: App.Mailbox = .{ .rt_app = rt_app, .mailbox = &app.mailbox };
+    var renderer_impl = try Renderer.init(alloc, .{
+        .config = try .init(alloc, config),
+        .font_grid = font_grid,
+        .size = size,
+        .surface_mailbox = .{ .surface = self, .app = app_mailbox },
+        .rt_surface = rt_surface,
+        .thread = &self.renderer_thread,
+    });
+    errdefer renderer_impl.deinit();
+
+    // The mutex used to protect our renderer state.
+    const mutex = try alloc.create(std.Thread.Mutex);
+    mutex.* = .{};
+    errdefer alloc.destroy(mutex);
+
+    // Create the renderer thread
+    var render_thread = try rendererpkg.Thread.init(
+        alloc,
+        config,
+        rt_surface,
+        &self.renderer,
+        &self.renderer_state,
+        app_mailbox,
+    );
+    errdefer render_thread.deinit();
+
+    // Create the IO thread
+    var io_thread = try termio.Thread.init(alloc);
+    errdefer io_thread.deinit();
+
+    self.* = .{
+        .alloc = alloc,
+        .app = app,
+        .rt_app = rt_app,
+        .rt_surface = rt_surface,
+        .font_grid_key = font_grid_key,
+        .font_size = font_size,
+        .font_size_adjusted = false,
+        .font_metrics = font_grid.metrics,
+        .renderer = renderer_impl,
+        .renderer_thread = render_thread,
+        .renderer_state = .{
+            .mutex = mutex,
+            .terminal = &self.io.terminal,
+        },
+        .renderer_thr = undefined,
+        .mouse = .{},
+        .keyboard = .{},
+        .io = undefined,
+        .io_thread = io_thread,
+        .io_thr = undefined,
+        .size = size,
+        .config = derived_config,
+
+        // Our conditional state is initialized to the app state. This
+        // lets us get the most likely correct color theme and so on.
+        .config_conditional_state = app.config_conditional_state,
+    };
+
+    // Initialize the Tmux backend (no subprocess, no env setup needed)
+    {
+        var io_tmux = try termio.Tmux.init(alloc, .{
+            .session = tmux_session,
+            .pane_id = tmux_pane_id,
+        });
+        errdefer io_tmux.deinit();
+
+        try self.initInternal(
+            alloc,
+            config,
+            app,
+            rt_app,
+            rt_surface,
+            render_thread,
+            app_mailbox,
+            size,
+            &renderer_impl,
+            null, // no command for tmux surfaces
+            .{ .tmux = io_tmux },
+        );
+    }
+}
+
+/// initInternal completes Surface initialization after the backend has been
+/// constructed.  It initialises the IO mailbox, calls termio.Termio.init,
+/// then performs all post-IO setup (renderer finalisation, thread spawning,
+/// initial window sizing, and title assignment).
+///
+/// `backend` is moved into the Termio instance; the caller must have set up
+/// an errdefer on the backend before calling this function.
+fn initInternal(
+    self: *Surface,
+    alloc: Allocator,
+    config: *const configpkg.Config,
+    app: *App,
+    rt_app: *apprt.runtime.App,
+    rt_surface: *apprt.runtime.Surface,
+    render_thread: rendererpkg.Thread,
+    app_mailbox: App.Mailbox,
+    size: rendererpkg.Size,
+    renderer_impl: *Renderer,
+    command: ?configpkg.Command,
+    backend: termio.Backend,
+) !void {
+    // Initialize our IO mailbox
+    var io_mailbox = try termio.Mailbox.initSPSC(alloc);
+    errdefer io_mailbox.deinit(alloc);
+
+    try termio.Termio.init(&self.io, alloc, .{
+        .size = size,
+        .full_config = config,
+        .config = try termio.Termio.DerivedConfig.init(alloc, config),
+        .backend = backend,
+        .mailbox = io_mailbox,
+        .renderer_state = &self.renderer_state,
+        .renderer_wakeup = render_thread.wakeup,
+        .renderer_mailbox = render_thread.mailbox,
+        .surface_mailbox = .{ .surface = self, .app = app_mailbox },
+    });
     // Outside the block, IO has now taken ownership of our temporary state
     // so we can just defer this and not the subcomponents.
     errdefer self.io.deinit();

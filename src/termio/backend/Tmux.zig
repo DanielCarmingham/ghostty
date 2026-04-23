@@ -19,12 +19,20 @@ const log = std.log.scoped(.io_tmux);
 
 const Tmux = @This();
 
+/// The owning tmux.Session this backend communicates with.
+session: *terminal.tmux.Session,
+
+/// The tmux pane id this backend represents (e.g. 0 for `%0`).
+pane_id: u32,
+
 /// Configuration for the Tmux backend.
-///
-/// M1: empty. Future milestones add:
-///   - session: *tmux.Session  (the owning session)
-///   - pane_id: u32            (tmux pane id this backend represents)
-pub const Config = struct {};
+pub const Config = struct {
+    /// The owning tmux.Session this backend communicates with.
+    session: *terminal.tmux.Session,
+
+    /// The tmux pane id this backend represents (e.g. 0 for `%0`).
+    pane_id: u32,
+};
 
 /// ThreadData for the Tmux backend.
 ///
@@ -43,8 +51,10 @@ pub const ThreadData = struct {
 
 pub fn init(alloc: Allocator, cfg: Config) !Tmux {
     _ = alloc;
-    _ = cfg;
-    return .{};
+    return .{
+        .session = cfg.session,
+        .pane_id = cfg.pane_id,
+    };
 }
 
 pub fn deinit(self: *Tmux) void {
@@ -132,10 +142,24 @@ pub fn childExitedAbnormally(
     // surface directly (M3+), never via this path.
 }
 
-test "Tmux init/deinit" {
+test "Tmux init stores session + pane_id" {
     const testing = std.testing;
-    var backend = try Tmux.init(testing.allocator, .{});
+    var dummy_surface: u8 = 0;
+    var session = try terminal.tmux.Session.init(
+        testing.allocator,
+        0,
+        @ptrCast(&dummy_surface),
+    );
+    defer session.deinit();
+
+    var backend = try Tmux.init(testing.allocator, .{
+        .session = &session,
+        .pane_id = 42,
+    });
     defer backend.deinit();
+
+    try testing.expectEqual(@as(u32, 42), backend.pane_id);
+    try testing.expect(backend.session == &session);
 }
 
 test "Tmux ThreadData deinit is safe" {

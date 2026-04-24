@@ -11,6 +11,7 @@ const gtk = @import("gtk");
 const i18n = @import("../../../os/main.zig").i18n;
 const apprt = @import("../../../apprt.zig");
 const configpkg = @import("../../../config.zig");
+const terminal = @import("../../../terminal/main.zig");
 const TitlebarStyle = configpkg.Config.GtkTitlebarStyle;
 const input = @import("../../../input.zig");
 const CoreSurface = @import("../../../Surface.zig");
@@ -398,6 +399,10 @@ pub const Window = extern struct {
             command: ?configpkg.Command = null,
             working_directory: ?[:0]const u8 = null,
             title: ?[:0]const u8 = null,
+            tmux: ?struct {
+                session: *terminal.tmux.Session,
+                pane_id: u32,
+            } = null,
 
             pub const none: @This() = .{};
         },
@@ -409,6 +414,7 @@ pub const Window = extern struct {
                 .command = overrides.command,
                 .working_directory = overrides.working_directory,
                 .title = overrides.title,
+                .tmux = overrides.tmux,
             },
         );
     }
@@ -421,6 +427,10 @@ pub const Window = extern struct {
             command: ?configpkg.Command = null,
             working_directory: ?[:0]const u8 = null,
             title: ?[:0]const u8 = null,
+            tmux: ?struct {
+                session: *terminal.tmux.Session,
+                pane_id: u32,
+            } = null,
 
             pub const none: @This() = .{};
         },
@@ -435,6 +445,7 @@ pub const Window = extern struct {
                 .command = overrides.command,
                 .working_directory = overrides.working_directory,
                 .title = overrides.title,
+                .tmux = overrides.tmux,
             },
         );
 

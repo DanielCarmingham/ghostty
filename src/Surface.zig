@@ -168,6 +168,14 @@ search: ?Search = null,
 /// Used to rate limit BEL handling.
 last_bell_time: ?std.time.Instant = null,
 
+/// Set when this Surface is tmux-backed. Used by deinit to
+/// unregister from the Session's pane_termios map. null for
+/// exec-backed surfaces.
+tmux_pane: ?struct {
+    session: *terminal.tmux.Session,
+    pane_id: u32,
+} = null,
+
 /// The effect of an input event. This can be used by callers to take
 /// the appropriate action after an input event. For example, key
 /// input can be forwarded to the OS for further processing if it
@@ -837,6 +845,14 @@ pub fn initTmux(
             .{ .tmux = io_tmux },
         );
     }
+
+    try tmux_session.registerPaneTermio(tmux_pane_id, @ptrCast(&self.io));
+    errdefer tmux_session.unregisterPaneTermio(tmux_pane_id);
+
+    self.tmux_pane = .{
+        .session = tmux_session,
+        .pane_id = tmux_pane_id,
+    };
 }
 
 /// initInternal completes Surface initialization after the backend has been
@@ -986,6 +1002,13 @@ fn initInternal(
 }
 
 pub fn deinit(self: *Surface) void {
+    // Unregister from the tmux session's pane_termios map if this is
+    // a tmux-backed surface.
+    if (self.tmux_pane) |tp| {
+        tp.session.unregisterPaneTermio(tp.pane_id);
+        self.tmux_pane = null;
+    }
+
     // Stop search thread
     if (self.search) |*s| s.deinit();
 

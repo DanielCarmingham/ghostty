@@ -354,6 +354,12 @@ pub const Action = union(Key) {
     /// and a second (or Nth) pane appears in the layout.
     tmux_new_split: TmuxNewSplit,
 
+    /// Create a new tab in an existing Ghostty window for a new tmux window.
+    /// The anchor_pane_id identifies an existing registered pane used to
+    /// locate the Ghostty window. M3b+: used when a second (or later) tmux
+    /// window appears and a Ghostty window already exists for the session.
+    tmux_new_tab: TmuxNewTab,
+
     /// Close the Surface bound to a tmux pane that has vanished from the
     /// layout. M3a+: issued by Session.onWindows on layout diff.
     tmux_close_pane: TmuxClosePane,
@@ -427,6 +433,7 @@ pub const Action = union(Key) {
         copy_title_to_clipboard,
         tmux_new_window,
         tmux_new_split,
+        tmux_new_tab,
         tmux_close_pane,
 
         test "ghostty.h Action.Key" {
@@ -1035,6 +1042,17 @@ pub const TmuxNewSplit = extern struct {
     /// tmux pane id for the new pane being added as a split.
     pane_id: u32,
     /// tmux pane id of an existing registered pane to split off from.
+    anchor_pane_id: u32,
+};
+
+/// Payload for the tmux_new_tab action.
+pub const TmuxNewTab = extern struct {
+    /// Locally-minted Session.Id (see App.tmux_sessions).
+    session_id: u32,
+    /// tmux pane id for the first pane of the new tmux window / Ghostty tab.
+    pane_id: u32,
+    /// tmux pane id of an existing registered pane used to locate the
+    /// Ghostty window in which the new tab should be opened.
     anchor_pane_id: u32,
 };
 

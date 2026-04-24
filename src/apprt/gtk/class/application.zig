@@ -841,6 +841,18 @@ pub const Application = extern struct {
                 return true;
             },
 
+            .tmux_new_tab => {
+                // T3 (real implementation): locate the Ghostty window containing
+                // anchor_pane_id and open a new tab in it for pane_id.
+                // For now, log and return false so Session.onWindows retries on
+                // the next %layout-change re-fire.
+                log.warn(
+                    "tmux_new_tab: not yet implemented (T3); session_id={d} pane_id={d} anchor={d}",
+                    .{ value.session_id, value.pane_id, value.anchor_pane_id },
+                );
+                return false;
+            },
+
             // Unimplemented
             .secure_input,
             .close_all_windows,

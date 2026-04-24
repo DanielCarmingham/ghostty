@@ -312,6 +312,26 @@ fn drainMailbox(self: *App, rt_app: *apprt.App) !void {
                     );
                 }
             },
+
+            .tmux_send_command => |msg| {
+                defer self.alloc.free(msg.bytes);
+                const session = self.tmux_sessions.get(msg.session_id) orelse {
+                    log.warn(
+                        "tmux_send_command: session {d} not found; dropping {d} bytes",
+                        .{ msg.session_id, msg.bytes.len },
+                    );
+                    continue;
+                };
+                const controller: *Surface = @ptrCast(@alignCast(session.controller_surface));
+                // writeReq always copies the bytes (small → inline array, large → dupe).
+                // So the original msg.bytes slice is freed by the defer above.
+                const termio = @import("termio.zig");
+                const write_req = termio.Message.writeReq(self.alloc, msg.bytes) catch |err| {
+                    log.warn("tmux_send_command: writeReq alloc failed err={}; dropping", .{err});
+                    continue;
+                };
+                controller.queueIo(write_req, .unlocked);
+            },
         }
     }
 }
@@ -654,6 +674,13 @@ pub const Message = union(enum) {
     /// thread; drained by App.drainMailbox on the main thread.
     tmux_new_window_request: TmuxNewWindowRequest,
 
+    /// Route raw bytes to the controller Surface's PTY. Used by
+    /// Tmux.queueWrite (on the PaneSurface's IO thread) to emit
+    /// send-keys commands via the controller's termio mailbox.
+    /// Ownership of `bytes` transfers to this message; the drain
+    /// handler either hands them off via write_alloc or frees them.
+    tmux_send_command: TmuxSendCommand,
+
     const NewWindow = struct {
         /// The parent surface
         parent: ?*Surface = null,
@@ -664,6 +691,11 @@ pub const Message = union(enum) {
     pub const TmuxNewWindowRequest = struct {
         session_id: terminal.tmux.Session.Id,
         pane_id: u32,
+    };
+    pub const TmuxSendCommand = struct {
+        session_id: terminal.tmux.Session.Id,
+        /// Allocator-owned bytes. The drain handler frees them after forwarding.
+        bytes: []u8,
     };
 };
 

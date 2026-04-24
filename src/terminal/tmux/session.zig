@@ -57,6 +57,17 @@ pane_output_buffers: std.AutoHashMapUnmanaged(u32, std.ArrayListUnmanaged(u8)) =
 /// a new window is first processed and removed when the window disappears.
 window_anchors: std.AutoHashMapUnmanaged(usize, u32) = .{},
 
+/// Authoritative dimensions for each pane, as reported by tmux layout strings.
+/// Updated on every onWindows call. Columns and rows are in terminal cell units.
+pane_sizes: std.AutoHashMapUnmanaged(u32, PaneSize) = .{},
+
+/// Whether we have already sent session-level options (window-size latest, etc.)
+/// Set to true after the first onWindows call that sends these options.
+configured: bool = false,
+
+/// Authoritative pane dimensions as reported by tmux.
+pub const PaneSize = struct { cols: u32, rows: u32 };
+
 pub fn init(
     alloc: Allocator,
     id: Id,
@@ -73,6 +84,8 @@ pub fn init(
         .pane_termios = .{},
         .window_anchors = .{},
         .pane_output_buffers = .{},
+        .pane_sizes = .{},
+        .configured = false,
     };
 }
 
@@ -82,6 +95,7 @@ pub fn deinit(self: *Session) void {
     self.pane_output_buffers.deinit(self.alloc);
     self.pane_termios.deinit(self.alloc);
     self.window_anchors.deinit(self.alloc);
+    self.pane_sizes.deinit(self.alloc);
 }
 
 /// Register a PaneSurface's Termio so %output bytes for `pane_id` can
@@ -161,6 +175,23 @@ pub fn sendToController(self: *Session, bytes: []const u8) !void {
     }, .{ .instant = {} });
 }
 
+/// Send a bare tmux control-mode command (not send-keys). Used for
+/// session-level commands like set-option, refresh-client, etc.
+pub fn sendCommand(self: *Session, comptime fmt: []const u8, args: anytype) !void {
+    const total = std.fmt.count(fmt, args);
+    const buf = try self.alloc.alloc(u8, total + 1);
+    defer self.alloc.free(buf);
+    var stream = std.io.fixedBufferStream(buf);
+    try stream.writer().print(fmt, args);
+    try stream.writer().writeByte('\n');
+    try self.sendToController(stream.getWritten());
+}
+
+/// Return the last-known authoritative size for a pane, or null if unknown.
+pub fn getPaneAuthoritativeSize(self: *const Session, pane_id: u32) ?PaneSize {
+    return self.pane_sizes.get(pane_id);
+}
+
 /// Called by the StreamHandler when the Viewer emits a `.windows` action.
 /// Iterates all windows and their pane layout trees.
 ///
@@ -179,6 +210,17 @@ pub fn sendToController(self: *Session, bytes: []const u8) !void {
 /// `windows` is `[]const terminal.tmux.Viewer.Window`. We accept `anytype`
 /// to avoid importing the Window struct shape here.
 pub fn onWindows(self: *Session, windows: anytype) void {
+    // On first call, send session-level options. Failure is non-fatal.
+    if (!self.configured) {
+        self.configured = true;
+        // Ask tmux to use the latest-active client's size for pane arbitration.
+        // Omit -t: each tmux -CC client is attached to exactly one session, so
+        // set-option without -t targets the current session implicitly.
+        self.sendCommand("set-option window-size latest", .{}) catch |err| {
+            log.warn("tmux: failed to set window-size=latest err={}", .{err});
+        };
+    }
+
     if (windows.len == 0) {
         log.info("tmux onWindows: no windows", .{});
         // Clean up all window_anchors since there are no windows.
@@ -207,7 +249,7 @@ pub fn onWindows(self: *Session, windows: anytype) void {
         // Collect pane ids for this window.
         var window_panes = std.ArrayListUnmanaged(u32){};
         defer window_panes.deinit(self.alloc);
-        collectPaneIds(window.layout, self.alloc, &window_panes) catch |err| {
+        collectPaneIds(window.layout, self.alloc, &window_panes, &self.pane_sizes, self.alloc) catch |err| {
             log.warn(
                 "tmux onWindows: failed to collect pane ids for window={} err={}",
                 .{ window.id, err },
@@ -337,21 +379,33 @@ pub fn onWindows(self: *Session, windows: anytype) void {
 }
 
 /// Recursively walk a Layout tree and collect leaf pane ids into `out`.
+/// If `sizes` is non-null, also records each pane's authoritative dimensions.
 fn collectPaneIds(
     layout: anytype,
     alloc: Allocator,
     out: *std.ArrayListUnmanaged(u32),
+    sizes: ?*std.AutoHashMapUnmanaged(u32, PaneSize),
+    sizes_alloc: Allocator,
 ) !void {
     switch (layout.content) {
-        .pane => |pane_id| try out.append(alloc, @intCast(pane_id)),
+        .pane => |pane_id| {
+            const pid: u32 = @intCast(pane_id);
+            try out.append(alloc, pid);
+            if (sizes) |s| {
+                try s.put(sizes_alloc, pid, .{
+                    .cols = @intCast(layout.width),
+                    .rows = @intCast(layout.height),
+                });
+            }
+        },
         .horizontal => |children| {
             for (children) |child| {
-                try collectPaneIds(child, alloc, out);
+                try collectPaneIds(child, alloc, out, sizes, sizes_alloc);
             }
         },
         .vertical => |children| {
             for (children) |child| {
-                try collectPaneIds(child, alloc, out);
+                try collectPaneIds(child, alloc, out, sizes, sizes_alloc);
             }
         },
     }
@@ -470,4 +524,24 @@ test "Session buffers routeOutput bytes before register" {
     const buf = session.pane_output_buffers.get(7).?;
     try testing.expectEqualStrings("hello world", buf.items);
     // (flush-on-register is tested via integration; here we just verify buffering happens.)
+}
+
+test "Session tracks pane sizes after onWindows-like update" {
+    const testing = std.testing;
+    var dummy: u8 = 0;
+    var session = try Session.init(
+        testing.allocator,
+        0,
+        @ptrCast(&dummy),
+        @ptrCast(&dummy),
+        @ptrCast(&dummy),
+    );
+    defer session.deinit();
+
+    // Simulate a direct size insert (unit test path; full integration is
+    // via the Viewer dispatching through onWindows, which we can't easily
+    // mock here).
+    try session.pane_sizes.put(testing.allocator, 5, .{ .cols = 80, .rows = 24 });
+    try testing.expectEqual(@as(?PaneSize, .{ .cols = 80, .rows = 24 }), session.getPaneAuthoritativeSize(5));
+    try testing.expectEqual(@as(?PaneSize, null), session.getPaneAuthoritativeSize(99));
 }

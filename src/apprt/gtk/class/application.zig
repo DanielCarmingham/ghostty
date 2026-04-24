@@ -809,13 +809,30 @@ pub const Application = extern struct {
                 return true;
             },
 
-            // M3a T5 stub: real implementation in the next task.
             .tmux_close_pane => {
-                log.warn(
-                    "tmux_close_pane GTK stub; session={d} pane={d}",
-                    .{ value.session_id, value.pane_id },
-                );
-                return false;
+                const session = self.core().tmux_sessions.get(value.session_id) orelse {
+                    log.warn(
+                        "tmux_close_pane: session {d} not found",
+                        .{value.session_id},
+                    );
+                    return false;
+                };
+                const opaque_ptr = session.pane_termios.get(value.pane_id) orelse {
+                    log.warn(
+                        "tmux_close_pane: pane {d} not registered",
+                        .{value.pane_id},
+                    );
+                    return false;
+                };
+                const termio_mod = @import("../../../termio.zig");
+                const termio_ptr: *termio_mod.Termio = @ptrCast(@alignCast(opaque_ptr));
+                const pane_core: *CoreSurface = @alignCast(@fieldParentPtr("io", termio_ptr));
+                const pane_gtk: *Surface = pane_core.rt_surface.surface;
+                // Trigger the same close-request signal GTK emits for normal
+                // user-initiated closes (e.g. Ctrl-D / kill-pane). This goes
+                // through the full SplitTree / tab cleanup path.
+                pane_gtk.close();
+                return true;
             },
 
             // Unimplemented

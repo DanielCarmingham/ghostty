@@ -783,13 +783,36 @@ pub const Application = extern struct {
                 });
             },
 
-            // M3a T4 stub: real implementation in the next task.
             .tmux_new_split => {
-                log.warn(
-                    "tmux_new_split GTK stub; session={d} pane={d} anchor={d}",
-                    .{ value.session_id, value.pane_id, value.anchor_pane_id },
-                );
-                return false;
+                const session = self.core().tmux_sessions.get(value.session_id) orelse {
+                    log.warn(
+                        "tmux_new_split: session_id={d} not found",
+                        .{value.session_id},
+                    );
+                    return false;
+                };
+                const anchor_opaque = session.pane_termios.get(value.anchor_pane_id) orelse {
+                    log.warn(
+                        "tmux_new_split: anchor pane {d} not registered yet",
+                        .{value.anchor_pane_id},
+                    );
+                    return false;
+                };
+                const termio_mod = @import("../../../termio.zig");
+                const termio_ptr: *termio_mod.Termio = @ptrCast(@alignCast(anchor_opaque));
+                const anchor_core: *CoreSurface = @alignCast(@fieldParentPtr("io", termio_ptr));
+                const anchor_gtk: *Surface = anchor_core.rt_surface.surface;
+                const split_tree = ext.getAncestor(SplitTree, anchor_gtk.as(gtk.Widget)) orelse {
+                    log.warn(
+                        "tmux_new_split: anchor surface has no SplitTree ancestor",
+                        .{},
+                    );
+                    return false;
+                };
+                try split_tree.newSplit(.right, anchor_gtk, .{
+                    .tmux = .{ .session = session, .pane_id = value.pane_id },
+                });
+                return true;
             },
 
             // M3a T5 stub: real implementation in the next task.

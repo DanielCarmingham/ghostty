@@ -836,15 +836,35 @@ pub const Application = extern struct {
             },
 
             .tmux_new_tab => {
-                // T3 (real implementation): locate the Ghostty window containing
-                // anchor_pane_id and open a new tab in it for pane_id.
-                // For now, log and return false so Session.onWindows retries on
-                // the next %layout-change re-fire.
-                log.warn(
-                    "tmux_new_tab: not yet implemented (T3); session_id={d} pane_id={d} anchor={d}",
-                    .{ value.session_id, value.pane_id, value.anchor_pane_id },
-                );
-                return false;
+                const session = self.core().tmux_sessions.get(value.session_id) orelse {
+                    log.warn(
+                        "tmux_new_tab: session_id={d} not found",
+                        .{value.session_id},
+                    );
+                    return false;
+                };
+                const anchor_opaque = session.pane_termios.get(value.anchor_pane_id) orelse {
+                    log.warn(
+                        "tmux_new_tab: anchor pane {d} not registered yet",
+                        .{value.anchor_pane_id},
+                    );
+                    return false;
+                };
+                const termio_mod = @import("../../../termio.zig");
+                const termio_ptr: *termio_mod.Termio = @ptrCast(@alignCast(anchor_opaque));
+                const anchor_core: *CoreSurface = @alignCast(@fieldParentPtr("io", termio_ptr));
+                const anchor_gtk: *Surface = anchor_core.rt_surface.surface;
+                const window = ext.getAncestor(Window, anchor_gtk.as(gtk.Widget)) orelse {
+                    log.warn(
+                        "tmux_new_tab: anchor surface has no Window ancestor",
+                        .{},
+                    );
+                    return false;
+                };
+                window.newTabForWindow(anchor_core, .{
+                    .tmux = .{ .session = session, .pane_id = value.pane_id },
+                });
+                return true;
             },
 
             // Unimplemented

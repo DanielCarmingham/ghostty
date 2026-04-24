@@ -264,7 +264,7 @@ Trigger: `close_window` on session's Ghostty window, `close` on controller statu
 6. **M6 — Status view.** `.tmux_status` render mode, Detach / Kill / Logs button hit-handling. **Deferred.**
 7. **M7 — Command translation.** All Ghostty action → tmux command mappings, kill-* actions, hint notifications for no-op close_tab / close_surface. **Deferred.**
 8. **M8 — Error states.** `.lost` overlay, `%error` logging, reattach affordance. **Deferred.**
-9. **M9 — Multi-session.** Verify two independent `Session`s on the same server behave cleanly. **Deferred.**
+9. **✅ M9 — Multi-session.** Unit tests verify two concurrent `Session`s in `App.tmux_sessions` maintain independent `pane_termios` / `pane_sizes` state and that detach on one doesn't affect the other. *(Completed 2026-04-24; commit `a366f3337`.)*
 10. **M10 — Cross-platform and polish.** GTK apprt parity (crosshatch + status view on both), docs, example config. Swift handlers for the new `tmux_new_window` / `tmux_new_split` / `tmux_close_pane` embedded apprt actions (`ghostty.h` already declares them; macOS host needs to implement them). **Deferred.**
 
 Stopping at M5 is "dogfoodable." M6+ is polish.

@@ -783,6 +783,24 @@ pub const Application = extern struct {
                 });
             },
 
+            // M3a T4 stub: real implementation in the next task.
+            .tmux_new_split => {
+                log.warn(
+                    "tmux_new_split GTK stub; session={d} pane={d} anchor={d}",
+                    .{ value.session_id, value.pane_id, value.anchor_pane_id },
+                );
+                return false;
+            },
+
+            // M3a T5 stub: real implementation in the next task.
+            .tmux_close_pane => {
+                log.warn(
+                    "tmux_close_pane GTK stub; session={d} pane={d}",
+                    .{ value.session_id, value.pane_id },
+                );
+                return false;
+            },
+
             // Unimplemented
             .secure_input,
             .close_all_windows,

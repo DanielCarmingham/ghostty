@@ -880,6 +880,19 @@ typedef struct {
   uint32_t pane_id;
 } ghostty_action_tmux_new_window_s;
 
+// apprt.action.TmuxNewSplit
+typedef struct {
+  uint32_t session_id;
+  uint32_t pane_id;
+  uint32_t anchor_pane_id;
+} ghostty_action_tmux_new_split_s;
+
+// apprt.action.TmuxClosePane
+typedef struct {
+  uint32_t session_id;
+  uint32_t pane_id;
+} ghostty_action_tmux_close_pane_s;
+
 // terminal.Scrollbar
 typedef struct {
   uint64_t total;
@@ -955,6 +968,8 @@ typedef enum {
   GHOSTTY_ACTION_READONLY,
   GHOSTTY_ACTION_COPY_TITLE_TO_CLIPBOARD,
   GHOSTTY_ACTION_TMUX_NEW_WINDOW,
+  GHOSTTY_ACTION_TMUX_NEW_SPLIT,
+  GHOSTTY_ACTION_TMUX_CLOSE_PANE,
 } ghostty_action_tag_e;
 
 typedef union {
@@ -997,6 +1012,8 @@ typedef union {
   ghostty_action_search_selected_s search_selected;
   ghostty_action_readonly_e readonly;
   ghostty_action_tmux_new_window_s tmux_new_window;
+  ghostty_action_tmux_new_split_s tmux_new_split;
+  ghostty_action_tmux_close_pane_s tmux_close_pane;
 } ghostty_action_u;
 
 typedef struct {

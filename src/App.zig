@@ -313,6 +313,52 @@ fn drainMailbox(self: *App, rt_app: *apprt.App) !void {
                 }
             },
 
+            .tmux_new_split_request => |msg| {
+                const result = rt_app.performAction(
+                    .{ .app = {} },
+                    .tmux_new_split,
+                    .{
+                        .session_id = msg.session_id,
+                        .pane_id = msg.pane_id,
+                        .anchor_pane_id = msg.anchor_pane_id,
+                    },
+                ) catch |err| {
+                    log.warn("tmux_new_split performAction failed err={}", .{err});
+                    continue;
+                };
+                if (!result) {
+                    log.warn(
+                        "tmux_new_split declined by apprt; session_id={d} pane_id={d}",
+                        .{ msg.session_id, msg.pane_id },
+                    );
+                }
+            },
+
+            .tmux_close_pane_request => |msg| {
+                const session = self.tmux_sessions.get(msg.session_id) orelse {
+                    log.warn(
+                        "tmux_close_pane_request: session {d} not found",
+                        .{msg.session_id},
+                    );
+                    continue;
+                };
+                const opaque_ptr = session.pane_termios.get(msg.pane_id) orelse {
+                    log.warn(
+                        "tmux_close_pane_request: pane {d} not registered; may already be closing",
+                        .{msg.pane_id},
+                    );
+                    continue;
+                };
+                const termio_mod = @import("termio.zig");
+                const termio_ptr: *termio_mod.Termio = @ptrCast(@alignCast(opaque_ptr));
+                // Walk back to the owning Surface. Surface.io is a value field
+                // of type termio.Termio, so @fieldParentPtr gives us *Surface.
+                const surface: *Surface = @alignCast(@fieldParentPtr("io", termio_ptr));
+                // Route through the normal surface-close path (triggers apprt
+                // teardown, which for GTK handles the split/tab detach dance).
+                self.closeSurface(surface);
+            },
+
             .tmux_send_command => |msg| {
                 defer self.alloc.free(msg.bytes);
                 const session = self.tmux_sessions.get(msg.session_id) orelse {
@@ -674,6 +720,16 @@ pub const Message = union(enum) {
     /// thread; drained by App.drainMailbox on the main thread.
     tmux_new_window_request: TmuxNewWindowRequest,
 
+    /// Request that the main thread issue a `.tmux_new_split` apprt action,
+    /// creating a split Surface attached to an existing anchor pane.
+    /// Posted by Session.onWindows from the IO thread.
+    tmux_new_split_request: TmuxNewSplitRequest,
+
+    /// Request that the main thread close the Surface for a pane that has
+    /// vanished from the tmux layout. Posted by Session.onWindows from the
+    /// IO thread when a pane id disappears from the layout diff.
+    tmux_close_pane_request: TmuxClosePaneRequest,
+
     /// Route raw bytes to the controller Surface's PTY. Used by
     /// Tmux.queueWrite (on the PaneSurface's IO thread) to emit
     /// send-keys commands via the controller's termio mailbox.
@@ -689,6 +745,16 @@ pub const Message = union(enum) {
     pub const TmuxAttach = struct { controller: *Surface };
     pub const TmuxDetach = struct { id: terminal.tmux.Session.Id };
     pub const TmuxNewWindowRequest = struct {
+        session_id: terminal.tmux.Session.Id,
+        pane_id: u32,
+    };
+    pub const TmuxNewSplitRequest = struct {
+        session_id: terminal.tmux.Session.Id,
+        pane_id: u32,
+        /// An existing registered pane whose Surface we split off of.
+        anchor_pane_id: u32,
+    };
+    pub const TmuxClosePaneRequest = struct {
         session_id: terminal.tmux.Session.Id,
         pane_id: u32,
     };

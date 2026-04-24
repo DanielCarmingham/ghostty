@@ -481,13 +481,19 @@ pub const StreamHandler = struct {
                         },
 
                         .windows => |windows| {
-                            log.info(
-                                "tmux windows updated count={d}",
-                                .{windows.len},
-                            );
-                            // M1: stub — just log. Session.onWindows() wiring
-                            // arrives in M3 when we start creating PaneSurfaces
-                            // for each window/pane.
+                            if (self.tmux_session) |session| {
+                                session.onWindows(windows);
+                            } else {
+                                // Session pointer hasn't arrived yet (App
+                                // roundtrip still pending). tmux will
+                                // re-emit .windows after the next
+                                // %layout-change so this is self-correcting.
+                                log.info(
+                                    "tmux windows received before session pointer; " ++
+                                        "count={d}, waiting for roundtrip",
+                                    .{windows.len},
+                                );
+                            }
                         },
                     }
                 }

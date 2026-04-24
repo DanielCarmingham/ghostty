@@ -545,3 +545,40 @@ test "Session tracks pane sizes after onWindows-like update" {
     try testing.expectEqual(@as(?PaneSize, .{ .cols = 80, .rows = 24 }), session.getPaneAuthoritativeSize(5));
     try testing.expectEqual(@as(?PaneSize, null), session.getPaneAuthoritativeSize(99));
 }
+
+test "Multiple Sessions have independent state" {
+    const testing = std.testing;
+    var dummy: u8 = 0;
+    var s1 = try Session.init(
+        testing.allocator,
+        0,
+        @ptrCast(&dummy),
+        @ptrCast(&dummy),
+        @ptrCast(&dummy),
+    );
+    defer s1.deinit();
+    var s2 = try Session.init(
+        testing.allocator,
+        1,
+        @ptrCast(&dummy),
+        @ptrCast(&dummy),
+        @ptrCast(&dummy),
+    );
+    defer s2.deinit();
+
+    // Registrations in s1 don't leak into s2.
+    var fake_t: u8 = 0;
+    try s1.registerPaneTermio(7, @ptrCast(&fake_t));
+    try testing.expect(s1.pane_termios.contains(7));
+    try testing.expect(!s2.pane_termios.contains(7));
+
+    // Same pane_id in two sessions is fine (they're independent namespaces).
+    try s2.registerPaneTermio(7, @ptrCast(&fake_t));
+    try testing.expect(s2.pane_termios.contains(7));
+
+    // Size tracking is independent too.
+    try s1.pane_sizes.put(testing.allocator, 7, .{ .cols = 80, .rows = 24 });
+    try s2.pane_sizes.put(testing.allocator, 7, .{ .cols = 120, .rows = 40 });
+    try testing.expectEqual(@as(?PaneSize, .{ .cols = 80, .rows = 24 }), s1.getPaneAuthoritativeSize(7));
+    try testing.expectEqual(@as(?PaneSize, .{ .cols = 120, .rows = 40 }), s2.getPaneAuthoritativeSize(7));
+}

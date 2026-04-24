@@ -100,6 +100,29 @@ pub fn routeOutput(self: *Session, pane_id: u32, bytes: []const u8) void {
     termio_ptr.processOutput(bytes);
 }
 
+/// Post raw bytes to the controller Surface's termio mailbox via
+/// the App.Message.tmux_send_command route. Allocates a copy of
+/// `bytes` that the App drain handler takes ownership of.
+pub fn sendToController(self: *Session, bytes: []const u8) !void {
+    const copy = try self.alloc.dupe(u8, bytes);
+    errdefer self.alloc.free(copy);
+
+    // Lazy import to avoid top-level circular dependency: Session → App.
+    const App = @import("../../App.zig");
+    const apprt = @import("../../apprt.zig");
+
+    const queue_ptr: *App.Mailbox.Queue = @ptrCast(@alignCast(self.app_mailbox_queue));
+    const rt_app_ptr: *apprt.App = @ptrCast(@alignCast(self.app_rt_app));
+    const mailbox: App.Mailbox = .{ .rt_app = rt_app_ptr, .mailbox = queue_ptr };
+
+    _ = mailbox.push(.{
+        .tmux_send_command = .{
+            .session_id = self.id,
+            .bytes = copy,
+        },
+    }, .{ .instant = {} });
+}
+
 /// Called by the StreamHandler when the Viewer emits a `.windows` action.
 /// For M2b: pick the first pane of the first window and request a new
 /// Ghostty window via App.Message.tmux_new_window_request. Full layout

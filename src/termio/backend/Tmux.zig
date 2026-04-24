@@ -116,12 +116,30 @@ pub fn queueWrite(
     data: []const u8,
     linefeed: bool,
 ) !void {
-    _ = self;
-    _ = alloc;
     _ = td;
-    _ = data;
     _ = linefeed;
-    // M1: no-op. send-keys dispatch is M2.
+
+    // Format: send-keys -t %<pane_id> -l -H <hh> <hh> ...\n
+    // -l = literal (tmux won't interpret as tmux keybindings)
+    // -H = hex-encoded bytes, space-separated
+
+    // Compute the exact length: "send-keys -t %<digits> -l -H" + " HH" per byte + "\n"
+    const header_len = std.fmt.count("send-keys -t %{d} -l -H", .{self.pane_id});
+    // Each byte is " HH" = 3 chars; plus the final newline
+    const total_len = header_len + (data.len * 3) + 1;
+
+    const buf = try alloc.alloc(u8, total_len);
+    defer alloc.free(buf);
+
+    var stream = std.io.fixedBufferStream(buf);
+    const w = stream.writer();
+    try w.print("send-keys -t %{d} -l -H", .{self.pane_id});
+    for (data) |b| {
+        try w.print(" {x:0>2}", .{b});
+    }
+    try w.writeByte('\n');
+
+    try self.session.sendToController(stream.getWritten());
 }
 
 pub fn childExitedAbnormally(

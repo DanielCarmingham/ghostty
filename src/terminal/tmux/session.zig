@@ -82,6 +82,24 @@ pub fn unregisterPaneTermio(self: *Session, pane_id: u32) void {
     _ = self.pane_termios.remove(pane_id);
 }
 
+/// Route a tmux %output payload to the target pane's Termio. Looks up
+/// the registered Termio by pane_id and calls processOutput on it —
+/// which acquires its own mutex, so this is safe to call from any
+/// thread. No-op if the pane isn't registered (e.g., %output arrives
+/// before Surface.initTmux finishes, or after unregister).
+pub fn routeOutput(self: *Session, pane_id: u32, bytes: []const u8) void {
+    const opaque_ptr = self.pane_termios.get(pane_id) orelse {
+        log.info(
+            "tmux routeOutput: no termio registered for pane {d}; dropping {d} bytes",
+            .{ pane_id, bytes.len },
+        );
+        return;
+    };
+    const termio = @import("../../termio.zig");
+    const termio_ptr: *termio.Termio = @ptrCast(@alignCast(opaque_ptr));
+    termio_ptr.processOutput(bytes);
+}
+
 /// Called by the StreamHandler when the Viewer emits a `.windows` action.
 /// For M2b: pick the first pane of the first window and request a new
 /// Ghostty window via App.Message.tmux_new_window_request. Full layout
@@ -210,4 +228,16 @@ test "Session unregisterPaneTermio is idempotent" {
 
     session.unregisterPaneTermio(99);  // never registered; no crash
     try testing.expectEqual(@as(usize, 0), session.pane_termios.count());
+}
+
+test "Session.routeOutput signature" {
+    const testing = std.testing;
+    const found = comptime blk: {
+        const decls = @typeInfo(Session).@"struct".decls;
+        for (decls) |d| {
+            if (std.mem.eql(u8, d.name, "routeOutput")) break :blk true;
+        }
+        break :blk false;
+    };
+    try testing.expect(found);
 }

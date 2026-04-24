@@ -929,3 +929,30 @@ test "App drains tmux_attach and tmux_detach messages" {
     app.tmuxDetach(0);
     try testing.expectEqual(@as(usize, 0), app.tmux_sessions.count());
 }
+
+test "App supports multiple concurrent tmux sessions" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    var app: App = undefined;
+    try app.init(alloc);
+    defer app.deinit();
+
+    // Controller and rt_app pointers are stored opaque; never dereferenced in tests.
+    var fake_surface: u8 = 0;
+    var fake_rt: u8 = 0;
+
+    const session_a = try app.tmuxAttach(@ptrCast(&fake_surface), @ptrCast(&fake_rt));
+    const session_b = try app.tmuxAttach(@ptrCast(&fake_surface), @ptrCast(&fake_rt));
+
+    try testing.expect(session_a.id != session_b.id);
+    try testing.expectEqual(@as(usize, 2), app.tmux_sessions.count());
+
+    // Detach one; the other remains.
+    app.tmuxDetach(session_a.id);
+    try testing.expectEqual(@as(usize, 1), app.tmux_sessions.count());
+    try testing.expect(app.tmux_sessions.contains(session_b.id));
+
+    app.tmuxDetach(session_b.id);
+    try testing.expectEqual(@as(usize, 0), app.tmux_sessions.count());
+}

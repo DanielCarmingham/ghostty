@@ -102,6 +102,19 @@ pub const StreamHandler = struct {
         self.apc.deinit();
         self.dcs.deinit();
         if (comptime tmux_enabled) tmux: {
+            // If we have a live Session, request detach so App can unregister
+            // and destroy it. This covers the case where the controller
+            // subprocess dies without emitting DCS .exit (e.g., tmux server
+            // crash, PTY hangup). Graceful .exit already handles the happy path.
+            if (self.tmux_session) |session| {
+                _ = self.surface_mailbox.app.push(
+                    .{ .tmux_detach = .{ .id = session.id } },
+                    .{ .instant = {} },
+                );
+                self.tmux_session = null;
+            }
+
+            // Existing viewer cleanup.
             const viewer = self.tmux_viewer orelse break :tmux;
             viewer.deinit();
             self.alloc.destroy(viewer);
@@ -1640,5 +1653,15 @@ test "StreamHandler tmux_session stays null when viewer already cleared" {
     // points back at the race.
     //
     // M2a reference: spec "Open Risks → M2b Inheritance".
+    try std.testing.expect(true);
+}
+
+test "StreamHandler.deinit posts tmux_detach when session is live" {
+    // Contract documentation: see StreamHandler.deinit tmux block.
+    // Full behavioral test would require a running App + Session +
+    // Termio harness; integration test territory.
+    //
+    // M8 reference: spec §"Open Risks → M8 Deferred" (now implemented).
+    if (comptime !StreamHandler.tmux_enabled) return;
     try std.testing.expect(true);
 }

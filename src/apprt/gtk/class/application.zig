@@ -771,14 +771,16 @@ pub const Application = extern struct {
             .search_selected => Action.searchSelected(target, value),
 
             .tmux_new_window => {
-                // Real implementation in Task 6. For now, log + return false so
-                // the build compiles.
-                log.warn(
-                    "tmux_new_window GTK handler not yet implemented (M2b Task 6); " ++
-                        "session_id={d} pane_id={d}",
-                    .{ value.session_id, value.pane_id },
-                );
-                return false;
+                const session = self.core().tmux_sessions.get(value.session_id) orelse {
+                    log.warn(
+                        "tmux_new_window: session_id={d} not found",
+                        .{value.session_id},
+                    );
+                    return false;
+                };
+                try self.newWindow(null, .{
+                    .tmux = .{ .session = session, .pane_id = value.pane_id },
+                });
             },
 
             // Unimplemented
@@ -2252,6 +2254,10 @@ const Action = struct {
             command: ?configpkg.Command = null,
             working_directory: ?[:0]const u8 = null,
             title: ?[:0]const u8 = null,
+            tmux: ?struct {
+                session: *terminal.tmux.Session,
+                pane_id: u32,
+            } = null,
 
             pub const none: @This() = .{};
         },
@@ -2274,6 +2280,7 @@ const Action = struct {
                 .command = overrides.command,
                 .working_directory = overrides.working_directory,
                 .title = overrides.title,
+                .tmux = overrides.tmux,
             },
         );
     }
@@ -2286,6 +2293,10 @@ const Action = struct {
             command: ?configpkg.Command = null,
             working_directory: ?[:0]const u8 = null,
             title: ?[:0]const u8 = null,
+            tmux: ?struct {
+                session: *terminal.tmux.Session,
+                pane_id: u32,
+            } = null,
 
             pub const none: @This() = .{};
         },
@@ -2306,6 +2317,7 @@ const Action = struct {
             .command = overrides.command,
             .working_directory = overrides.working_directory,
             .title = overrides.title,
+            .tmux = overrides.tmux,
         });
 
         // Estimate the initial window size before presenting so the window

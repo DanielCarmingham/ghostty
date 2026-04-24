@@ -29,3 +29,6 @@ glad.zip
 
 vgcore.*
 
+# Claude Code per-user settings (personal permission allow-list, etc.)
+.claude/settings.local.json
+

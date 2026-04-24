@@ -40,6 +40,11 @@ app_mailbox_queue: *anyopaque,
 /// posting a message.
 app_rt_app: *anyopaque,
 
+/// Per-pane Termio pointers, keyed by tmux pane id. Used to route
+/// %output bytes from the Viewer to the right PaneSurface's Terminal.
+/// Stored as *anyopaque to avoid a circular terminal→termio→terminal import.
+pane_termios: std.AutoHashMapUnmanaged(u32, *anyopaque) = .{},
+
 pub fn init(
     alloc: Allocator,
     id: Id,
@@ -53,14 +58,28 @@ pub fn init(
         .id = id,
         .app_mailbox_queue = app_mailbox_queue,
         .app_rt_app = app_rt_app,
+        .pane_termios = .{},
     };
 }
 
 pub fn deinit(self: *Session) void {
-    // M1: nothing owned yet. deinit kept so callers can use
-    // `defer session.deinit()` without a conditional compilation break
-    // when M3 adds owned allocations.
-    _ = self;
+    self.pane_termios.deinit(self.alloc);
+}
+
+/// Register a PaneSurface's Termio so %output bytes for `pane_id` can
+/// be routed. Called by Surface.initTmux after the Termio is live.
+pub fn registerPaneTermio(
+    self: *Session,
+    pane_id: u32,
+    termio_ptr: *anyopaque,
+) !void {
+    try self.pane_termios.put(self.alloc, pane_id, termio_ptr);
+}
+
+/// Remove a pane's Termio from the routing map. Idempotent.
+/// Called when the PaneSurface is being torn down.
+pub fn unregisterPaneTermio(self: *Session, pane_id: u32) void {
+    _ = self.pane_termios.remove(pane_id);
 }
 
 /// Called by the StreamHandler when the Viewer emits a `.windows` action.
@@ -153,4 +172,42 @@ test "Session id carried through" {
     );
     defer session.deinit();
     try testing.expectEqual(@as(Id, 42), session.id);
+}
+
+test "Session registerPaneTermio tracks the termio" {
+    const testing = std.testing;
+    var dummy: u8 = 0;
+    var session = try Session.init(
+        testing.allocator,
+        0,
+        @ptrCast(&dummy),
+        @ptrCast(&dummy),
+        @ptrCast(&dummy),
+    );
+    defer session.deinit();
+
+    // *anyopaque cast here is fine for the test — we only check the map.
+    const fake_termio: *anyopaque = @ptrCast(&dummy);
+    try session.registerPaneTermio(42, @ptrCast(fake_termio));
+    try testing.expectEqual(@as(usize, 1), session.pane_termios.count());
+    try testing.expect(session.pane_termios.contains(42));
+
+    session.unregisterPaneTermio(42);
+    try testing.expectEqual(@as(usize, 0), session.pane_termios.count());
+}
+
+test "Session unregisterPaneTermio is idempotent" {
+    const testing = std.testing;
+    var dummy: u8 = 0;
+    var session = try Session.init(
+        testing.allocator,
+        0,
+        @ptrCast(&dummy),
+        @ptrCast(&dummy),
+        @ptrCast(&dummy),
+    );
+    defer session.deinit();
+
+    session.unregisterPaneTermio(99);  // never registered; no crash
+    try testing.expectEqual(@as(usize, 0), session.pane_termios.count());
 }

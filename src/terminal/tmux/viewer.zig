@@ -817,6 +817,8 @@ pub const Viewer = struct {
             ),
 
             .pane_history => |cap| try self.receivedPaneHistory(
+                actions,
+                arena_alloc,
                 cap.screen_key,
                 cap.id,
                 content,
@@ -1046,6 +1048,8 @@ pub const Viewer = struct {
 
     fn receivedPaneHistory(
         self: *Viewer,
+        actions: *std.ArrayList(Action),
+        arena_alloc: Allocator,
         screen_key: ScreenSet.Key,
         id: usize,
         content: []const u8,
@@ -1082,6 +1086,17 @@ pub const Viewer = struct {
             }) catch unreachable;
             assert(discarding.count == 0);
         }
+
+        // Emit an .output action so callers can route the history bytes.
+        // This mirrors receivedOutput — dupe into the caller's arena so the
+        // bytes outlive `content` for the duration of this next() call.
+        // We use the caller-provided arena_alloc rather than promoting
+        // self.action_arena again (which would create a double-promotion).
+        const bytes_copy = try arena_alloc.dupe(u8, content);
+        try actions.append(arena_alloc, .{ .output = .{
+            .pane_id = id,
+            .bytes = bytes_copy,
+        } });
     }
 
     fn receivedPaneVisible(

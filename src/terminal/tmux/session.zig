@@ -124,10 +124,20 @@ pub fn sendToController(self: *Session, bytes: []const u8) !void {
 }
 
 /// Called by the StreamHandler when the Viewer emits a `.windows` action.
-/// For M2b: pick the first pane of the first window and request a new
-/// Ghostty window via App.Message.tmux_new_window_request. Full layout
-/// mirroring is M3. No-op if the windows slice is empty or the first
-/// window has no pane in its layout tree.
+/// Iterates all panes in the first window's layout tree. For each pane id not
+/// yet in `pane_termios`, posts either `tmux_new_window_request` (if no
+/// anchor exists yet) or `tmux_new_split_request` (attached to an existing
+/// pane). For each pane id in `pane_termios` but absent from the current
+/// layout, posts `tmux_close_pane_request`.
+///
+/// NOTE: On multi-pane startup, the first new-window request is async —
+/// the anchor pane's Termio is registered only after the main thread creates
+/// and binds the Surface. Subsequent split requests in the same `.windows`
+/// event will be dropped because the anchor isn't in `pane_termios` yet.
+/// This is intentional: the next `.windows` event (re-fired on %layout-change)
+/// will succeed once the first pane's Termio IS registered. This provides
+/// eventual consistency for multi-pane startup; reliable under %layout-change
+/// re-fire.
 ///
 /// `windows` is `[]const terminal.tmux.Viewer.Window`. We accept `anytype`
 /// to avoid importing the Window struct shape here — this keeps cross-module
@@ -139,15 +149,20 @@ pub fn onWindows(self: *Session, windows: anytype) void {
         return;
     }
 
-    // M2b scope: first pane of first window only.
     const first_window = windows[0];
 
-    // Traverse the layout tree to find the first leaf pane.
-    // Layout.Content is a union: .pane (usize pane_id), .horizontal, .vertical.
-    const first_pane_id: usize = findFirstPane(first_window.layout) orelse {
-        log.info("tmux onWindows: first window has no panes in layout", .{});
+    // Gather all pane ids in the current layout.
+    var current_panes = std.ArrayListUnmanaged(u32){};
+    defer current_panes.deinit(self.alloc);
+    collectPaneIds(first_window.layout, self.alloc, &current_panes) catch |err| {
+        log.warn("tmux onWindows: failed to collect pane ids err={}", .{err});
         return;
     };
+
+    if (current_panes.items.len == 0) {
+        log.info("tmux onWindows: first window has no panes in layout", .{});
+        return;
+    }
 
     // Lazy import to avoid top-level circular dependency: Session → App.
     const App = @import("../../App.zig");
@@ -158,17 +173,102 @@ pub fn onWindows(self: *Session, windows: anytype) void {
     const rt_app_ptr: *apprt.App = @ptrCast(@alignCast(self.app_rt_app));
     const mailbox: App.Mailbox = .{ .rt_app = rt_app_ptr, .mailbox = queue_ptr };
 
-    _ = mailbox.push(.{
-        .tmux_new_window_request = .{
-            .session_id = self.id,
-            .pane_id = @intCast(first_pane_id),
-        },
-    }, .{ .instant = {} });
+    // Determine the anchor: any already-registered pane in this session.
+    // If none exists yet, the first new pane will become the anchor (as a
+    // new window); subsequent panes will split off it.
+    var anchor_pane_id: ?u32 = blk: {
+        var it = self.pane_termios.keyIterator();
+        if (it.next()) |k| break :blk k.*;
+        break :blk null;
+    };
 
-    log.info(
-        "tmux onWindows: requested window session_id={d} pane_id={d}",
-        .{ self.id, first_pane_id },
-    );
+    // New panes: dispatch either a new_window or a new_split.
+    for (current_panes.items) |pane_id| {
+        if (self.pane_termios.contains(pane_id)) continue;
+
+        if (anchor_pane_id == null) {
+            // No existing PaneSurface — spawn a whole new window.
+            _ = mailbox.push(.{
+                .tmux_new_window_request = .{
+                    .session_id = self.id,
+                    .pane_id = pane_id,
+                },
+            }, .{ .instant = {} });
+            log.info(
+                "tmux onWindows: requested new window session_id={d} pane_id={d}",
+                .{ self.id, pane_id },
+            );
+            // Set anchor_pane_id eagerly so subsequent panes in this same
+            // event dispatch as splits. The registration is async — if the
+            // anchor Termio isn't registered yet when the split request
+            // arrives, the GTK handler will drop it and wait for the next
+            // %layout-change re-fire (eventual consistency).
+            anchor_pane_id = pane_id;
+        } else {
+            _ = mailbox.push(.{
+                .tmux_new_split_request = .{
+                    .session_id = self.id,
+                    .pane_id = pane_id,
+                    .anchor_pane_id = anchor_pane_id.?,
+                },
+            }, .{ .instant = {} });
+            log.info(
+                "tmux onWindows: requested split session_id={d} pane_id={d} anchor={d}",
+                .{ self.id, pane_id, anchor_pane_id.? },
+            );
+        }
+    }
+
+    // Closed panes: collect ids in pane_termios not present in current layout.
+    var to_close = std.ArrayListUnmanaged(u32){};
+    defer to_close.deinit(self.alloc);
+
+    var pt_it = self.pane_termios.keyIterator();
+    while (pt_it.next()) |old_key| {
+        const id = old_key.*;
+        var found = false;
+        for (current_panes.items) |cur| {
+            if (cur == id) {
+                found = true;
+                break;
+            }
+        }
+        if (!found) to_close.append(self.alloc, id) catch continue;
+    }
+
+    for (to_close.items) |pane_id| {
+        _ = mailbox.push(.{
+            .tmux_close_pane_request = .{
+                .session_id = self.id,
+                .pane_id = pane_id,
+            },
+        }, .{ .instant = {} });
+        log.info(
+            "tmux onWindows: requested close session_id={d} pane_id={d}",
+            .{ self.id, pane_id },
+        );
+    }
+}
+
+/// Recursively walk a Layout tree and collect leaf pane ids into `out`.
+fn collectPaneIds(
+    layout: anytype,
+    alloc: Allocator,
+    out: *std.ArrayListUnmanaged(u32),
+) !void {
+    switch (layout.content) {
+        .pane => |pane_id| try out.append(alloc, @intCast(pane_id)),
+        .horizontal => |children| {
+            for (children) |child| {
+                try collectPaneIds(child, alloc, out);
+            }
+        },
+        .vertical => |children| {
+            for (children) |child| {
+                try collectPaneIds(child, alloc, out);
+            }
+        },
+    }
 }
 
 /// Traverse a Layout tree and return the first leaf pane id found,

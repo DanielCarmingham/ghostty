@@ -349,6 +349,15 @@ pub const Action = union(Key) {
     /// realize tmux panes as Ghostty surfaces.
     tmux_new_window: TmuxNewWindow,
 
+    /// Create a split Surface for a new tmux pane, attached to an existing
+    /// anchor pane's Surface. M3a+: used when the first pane already exists
+    /// and a second (or Nth) pane appears in the layout.
+    tmux_new_split: TmuxNewSplit,
+
+    /// Close the Surface bound to a tmux pane that has vanished from the
+    /// layout. M3a+: issued by Session.onWindows on layout diff.
+    tmux_close_pane: TmuxClosePane,
+
     /// Sync with: ghostty_action_tag_e
     pub const Key = enum(c_int) {
         quit,
@@ -417,6 +426,8 @@ pub const Action = union(Key) {
         readonly,
         copy_title_to_clipboard,
         tmux_new_window,
+        tmux_new_split,
+        tmux_close_pane,
 
         test "ghostty.h Action.Key" {
             try lib.checkGhosttyHEnum(Key, "GHOSTTY_ACTION_");
@@ -1014,6 +1025,24 @@ pub const TmuxNewWindow = extern struct {
     /// Locally-minted Session.Id (see App.tmux_sessions).
     session_id: u32,
     /// tmux pane id for the pane this window represents.
+    pane_id: u32,
+};
+
+/// Payload for the tmux_new_split action.
+pub const TmuxNewSplit = extern struct {
+    /// Locally-minted Session.Id (see App.tmux_sessions).
+    session_id: u32,
+    /// tmux pane id for the new pane being added as a split.
+    pane_id: u32,
+    /// tmux pane id of an existing registered pane to split off from.
+    anchor_pane_id: u32,
+};
+
+/// Payload for the tmux_close_pane action.
+pub const TmuxClosePane = extern struct {
+    /// Locally-minted Session.Id (see App.tmux_sessions).
+    session_id: u32,
+    /// tmux pane id of the pane being closed.
     pane_id: u32,
 };
 

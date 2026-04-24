@@ -211,6 +211,17 @@ pub const Viewer = struct {
         /// never reuses window IDs within a server process lifetime.
         windows: []const Window,
 
+        /// Raw output bytes for a specific pane. Emitted by the Viewer when
+        /// %output is parsed. The bytes are borrowed from the Viewer's
+        /// internal arena — consumers must use them synchronously within
+        /// the same `next()` call that returned them, or copy them.
+        output: Output,
+
+        pub const Output = struct {
+            pane_id: usize,
+            bytes: []const u8,
+        };
+
         pub fn format(self: Action, writer: *std.Io.Writer) !void {
             const T = Action;
             const info = @typeInfo(T).@"union";
@@ -460,6 +471,7 @@ pub const Viewer = struct {
             },
 
             .output => |out| self.receivedOutput(
+                &actions,
                 out.pane_id,
                 out.data,
             ) catch |err| {
@@ -1099,6 +1111,7 @@ pub const Viewer = struct {
 
     fn receivedOutput(
         self: *Viewer,
+        actions: *std.ArrayList(Action),
         id: usize,
         data: []const u8,
     ) !void {
@@ -1112,6 +1125,18 @@ pub const Viewer = struct {
         var stream = t.vtStream();
         defer stream.deinit();
         stream.nextSlice(data);
+
+        // Emit an .output action so callers can route the raw bytes.
+        // We dupe the bytes into the action arena so they outlive `data`
+        // for the duration of this next() call.
+        var arena = self.action_arena.promote(self.alloc);
+        defer self.action_arena = arena.state;
+        const arena_alloc = arena.allocator();
+        const bytes_copy = try arena_alloc.dupe(u8, data);
+        try actions.append(arena_alloc, .{ .output = .{
+            .pane_id = id,
+            .bytes = bytes_copy,
+        } });
     }
 
     fn initLayout(
@@ -1758,7 +1783,11 @@ test "initial flow" {
             .input = .{ .tmux = .{ .output = .{ .pane_id = 0, .data = "new output" } } },
             .check = (struct {
                 fn check(v: *Viewer, actions: []const Viewer.Action) anyerror!void {
-                    try testing.expectEqual(0, actions.len);
+                    // We now emit one .output action for the raw bytes.
+                    try testing.expectEqual(1, actions.len);
+                    try testing.expect(actions[0] == .output);
+                    try testing.expectEqual(0, actions[0].output.pane_id);
+                    try testing.expectEqualSlices(u8, "new output", actions[0].output.bytes);
                     const pane: *Viewer.Pane = v.panes.getEntry(0).?.value_ptr;
                     const screen: *Screen = pane.terminal.screens.active;
                     const str = try screen.dumpStringAlloc(
@@ -1774,6 +1803,7 @@ test "initial flow" {
             .input = .{ .tmux = .{ .output = .{ .pane_id = 999, .data = "ignored" } } },
             .check = (struct {
                 fn check(_: *Viewer, actions: []const Viewer.Action) anyerror!void {
+                    // Untracked pane: no .output action emitted.
                     try testing.expectEqual(0, actions.len);
                 }
             }).check,

@@ -505,6 +505,17 @@ pub const StreamHandler = struct {
                                 );
                             }
                         },
+
+                        .output => |out| {
+                            if (self.tmux_session) |session| {
+                                session.routeOutput(@intCast(out.pane_id), out.bytes);
+                            } else {
+                                log.warn(
+                                    "tmux output for pane {d} arrived before session pointer; dropping {d} bytes",
+                                    .{ out.pane_id, out.bytes.len },
+                                );
+                            }
+                        },
                     }
                 }
             },

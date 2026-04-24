@@ -334,6 +334,27 @@ fn drainMailbox(self: *App, rt_app: *apprt.App) !void {
                 }
             },
 
+            .tmux_new_tab_request => |msg| {
+                const result = rt_app.performAction(
+                    .{ .app = {} },
+                    .tmux_new_tab,
+                    .{
+                        .session_id = msg.session_id,
+                        .pane_id = msg.pane_id,
+                        .anchor_pane_id = msg.anchor_pane_id,
+                    },
+                ) catch |err| {
+                    log.warn("tmux_new_tab performAction failed err={}", .{err});
+                    continue;
+                };
+                if (!result) {
+                    log.warn(
+                        "tmux_new_tab declined by apprt; session_id={d} pane_id={d}",
+                        .{ msg.session_id, msg.pane_id },
+                    );
+                }
+            },
+
             .tmux_close_pane_request => |msg| {
                 const session = self.tmux_sessions.get(msg.session_id) orelse {
                     log.warn(
@@ -734,6 +755,12 @@ pub const Message = union(enum) {
     /// Posted by Session.onWindows from the IO thread.
     tmux_new_split_request: TmuxNewSplitRequest,
 
+    /// Request that the main thread issue a `.tmux_new_tab` apprt action,
+    /// creating a new tab in an existing Ghostty window for a new tmux window.
+    /// Posted by Session.onWindows from the IO thread when a second (or later)
+    /// tmux window appears in the session.
+    tmux_new_tab_request: TmuxNewTabRequest,
+
     /// Request that the main thread close the Surface for a pane that has
     /// vanished from the tmux layout. Posted by Session.onWindows from the
     /// IO thread when a pane id disappears from the layout diff.
@@ -761,6 +788,13 @@ pub const Message = union(enum) {
         session_id: terminal.tmux.Session.Id,
         pane_id: u32,
         /// An existing registered pane whose Surface we split off of.
+        anchor_pane_id: u32,
+    };
+    pub const TmuxNewTabRequest = struct {
+        session_id: terminal.tmux.Session.Id,
+        pane_id: u32,
+        /// An existing registered pane used to locate the Ghostty window
+        /// in which the new tab should be created.
         anchor_pane_id: u32,
     };
     pub const TmuxClosePaneRequest = struct {

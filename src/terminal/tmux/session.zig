@@ -45,6 +45,12 @@ app_rt_app: *anyopaque,
 /// Stored as *anyopaque to avoid a circular terminal→termio→terminal import.
 pane_termios: std.AutoHashMapUnmanaged(u32, *anyopaque) = .{},
 
+/// Per-tmux-window anchor pane id, keyed by tmux window id (usize).
+/// Tracks the first pane seen in each tmux window so that subsequent
+/// panes in the same window can split off it. Entries are added when
+/// a new window is first processed and removed when the window disappears.
+window_anchors: std.AutoHashMapUnmanaged(usize, u32) = .{},
+
 pub fn init(
     alloc: Allocator,
     id: Id,
@@ -59,11 +65,13 @@ pub fn init(
         .app_mailbox_queue = app_mailbox_queue,
         .app_rt_app = app_rt_app,
         .pane_termios = .{},
+        .window_anchors = .{},
     };
 }
 
 pub fn deinit(self: *Session) void {
     self.pane_termios.deinit(self.alloc);
+    self.window_anchors.deinit(self.alloc);
 }
 
 /// Register a PaneSurface's Termio so %output bytes for `pane_id` can
@@ -124,43 +132,27 @@ pub fn sendToController(self: *Session, bytes: []const u8) !void {
 }
 
 /// Called by the StreamHandler when the Viewer emits a `.windows` action.
-/// Iterates all panes in the first window's layout tree. For each pane id not
-/// yet in `pane_termios`, posts either `tmux_new_window_request` (if no
-/// anchor exists yet) or `tmux_new_split_request` (attached to an existing
-/// pane). For each pane id in `pane_termios` but absent from the current
-/// layout, posts `tmux_close_pane_request`.
+/// Iterates all windows and their pane layout trees.
 ///
-/// NOTE: On multi-pane startup, the first new-window request is async —
-/// the anchor pane's Termio is registered only after the main thread creates
-/// and binds the Surface. Subsequent split requests in the same `.windows`
-/// event will be dropped because the anchor isn't in `pane_termios` yet.
-/// This is intentional: the next `.windows` event (re-fired on %layout-change)
-/// will succeed once the first pane's Termio IS registered. This provides
-/// eventual consistency for multi-pane startup; reliable under %layout-change
-/// re-fire.
+/// For the first tmux window whose first pane is not yet known:
+///   - If no Ghostty window exists yet (empty pane_termios + window_anchors)
+///     → post `tmux_new_window_request` to spawn a fresh Ghostty window.
+///   - Otherwise → post `tmux_new_tab_request` to create a new tab in the
+///     existing Ghostty window, using any already-registered anchor pane.
+///
+/// For subsequent panes within each tmux window → post `tmux_new_split_request`
+/// anchored to that window's first pane.
+///
+/// For panes that have vanished → post `tmux_close_pane_request`.
+/// For windows that have vanished → remove their entry from `window_anchors`.
 ///
 /// `windows` is `[]const terminal.tmux.Viewer.Window`. We accept `anytype`
-/// to avoid importing the Window struct shape here — this keeps cross-module
-/// coupling minimal. The actual fields we access are `.layout.content` from
-/// the tmux.Layout tree.
+/// to avoid importing the Window struct shape here.
 pub fn onWindows(self: *Session, windows: anytype) void {
     if (windows.len == 0) {
         log.info("tmux onWindows: no windows", .{});
-        return;
-    }
-
-    const first_window = windows[0];
-
-    // Gather all pane ids in the current layout.
-    var current_panes = std.ArrayListUnmanaged(u32){};
-    defer current_panes.deinit(self.alloc);
-    collectPaneIds(first_window.layout, self.alloc, &current_panes) catch |err| {
-        log.warn("tmux onWindows: failed to collect pane ids err={}", .{err});
-        return;
-    };
-
-    if (current_panes.items.len == 0) {
-        log.info("tmux onWindows: first window has no panes in layout", .{});
+        // Clean up all window_anchors since there are no windows.
+        self.window_anchors.clearRetainingCapacity();
         return;
     }
 
@@ -173,53 +165,103 @@ pub fn onWindows(self: *Session, windows: anytype) void {
     const rt_app_ptr: *apprt.App = @ptrCast(@alignCast(self.app_rt_app));
     const mailbox: App.Mailbox = .{ .rt_app = rt_app_ptr, .mailbox = queue_ptr };
 
-    // Determine the anchor: any already-registered pane in this session.
-    // If none exists yet, the first new pane will become the anchor (as a
-    // new window); subsequent panes will split off it.
-    var anchor_pane_id: ?u32 = blk: {
-        var it = self.pane_termios.keyIterator();
-        if (it.next()) |k| break :blk k.*;
-        break :blk null;
-    };
+    // Collect all pane ids across all windows for the close-diff later.
+    var all_current_panes = std.ArrayListUnmanaged(u32){};
+    defer all_current_panes.deinit(self.alloc);
 
-    // New panes: dispatch either a new_window or a new_split.
-    for (current_panes.items) |pane_id| {
-        if (self.pane_termios.contains(pane_id)) continue;
+    // Track current window ids so we can prune stale window_anchors entries.
+    var current_window_ids = std.AutoHashMapUnmanaged(usize, void){};
+    defer current_window_ids.deinit(self.alloc);
 
-        if (anchor_pane_id == null) {
-            // No existing PaneSurface — spawn a whole new window.
-            _ = mailbox.push(.{
-                .tmux_new_window_request = .{
-                    .session_id = self.id,
-                    .pane_id = pane_id,
-                },
-            }, .{ .instant = {} });
-            log.info(
-                "tmux onWindows: requested new window session_id={d} pane_id={d}",
-                .{ self.id, pane_id },
+    for (windows) |window| {
+        // Collect pane ids for this window.
+        var window_panes = std.ArrayListUnmanaged(u32){};
+        defer window_panes.deinit(self.alloc);
+        collectPaneIds(window.layout, self.alloc, &window_panes) catch |err| {
+            log.warn(
+                "tmux onWindows: failed to collect pane ids for window={} err={}",
+                .{ window.id, err },
             );
-            // Set anchor_pane_id eagerly so subsequent panes in this same
-            // event dispatch as splits. The registration is async — if the
-            // anchor Termio isn't registered yet when the split request
-            // arrives, the GTK handler will drop it and wait for the next
-            // %layout-change re-fire (eventual consistency).
-            anchor_pane_id = pane_id;
-        } else {
+            continue;
+        };
+
+        if (window_panes.items.len == 0) {
+            log.info("tmux onWindows: window={} has no panes in layout", .{window.id});
+            continue;
+        }
+
+        // Track this window id.
+        current_window_ids.put(self.alloc, window.id, {}) catch {};
+
+        // Accumulate into the all-panes set for the close-diff.
+        all_current_panes.appendSlice(self.alloc, window_panes.items) catch {};
+
+        const first_pane = window_panes.items[0];
+        const is_new_window_first_pane = !self.pane_termios.contains(first_pane) and
+            !self.window_anchors.contains(window.id);
+
+        if (is_new_window_first_pane) {
+            const is_first_ever = self.pane_termios.count() == 0 and
+                self.window_anchors.count() == 0;
+
+            if (is_first_ever) {
+                // No Ghostty surfaces exist yet — spawn a brand-new Ghostty window.
+                _ = mailbox.push(.{
+                    .tmux_new_window_request = .{
+                        .session_id = self.id,
+                        .pane_id = first_pane,
+                    },
+                }, .{ .instant = {} });
+                log.info(
+                    "tmux onWindows: requested new window session_id={d} pane_id={d}",
+                    .{ self.id, first_pane },
+                );
+            } else {
+                // A Ghostty window already exists for this session → open a new tab.
+                // Pick the anchor from any existing window_anchors entry.
+                const session_anchor: u32 = blk: {
+                    var it = self.window_anchors.valueIterator();
+                    if (it.next()) |a| break :blk a.*;
+                    // Fallback: any registered pane (shouldn't happen in practice).
+                    var pit = self.pane_termios.keyIterator();
+                    if (pit.next()) |k| break :blk k.*;
+                    break :blk first_pane;
+                };
+                _ = mailbox.push(.{
+                    .tmux_new_tab_request = .{
+                        .session_id = self.id,
+                        .pane_id = first_pane,
+                        .anchor_pane_id = session_anchor,
+                    },
+                }, .{ .instant = {} });
+                log.info(
+                    "tmux onWindows: requested new tab session_id={d} pane_id={d} anchor={d}",
+                    .{ self.id, first_pane, session_anchor },
+                );
+            }
+        }
+
+        // Record (or confirm) this window's anchor pane.
+        self.window_anchors.put(self.alloc, window.id, first_pane) catch {};
+
+        // Remaining panes in this window → splits anchored to the first pane.
+        for (window_panes.items[1..]) |pane_id| {
+            if (self.pane_termios.contains(pane_id)) continue;
             _ = mailbox.push(.{
                 .tmux_new_split_request = .{
                     .session_id = self.id,
                     .pane_id = pane_id,
-                    .anchor_pane_id = anchor_pane_id.?,
+                    .anchor_pane_id = first_pane,
                 },
             }, .{ .instant = {} });
             log.info(
                 "tmux onWindows: requested split session_id={d} pane_id={d} anchor={d}",
-                .{ self.id, pane_id, anchor_pane_id.? },
+                .{ self.id, pane_id, first_pane },
             );
         }
     }
 
-    // Closed panes: collect ids in pane_termios not present in current layout.
+    // Closed panes: collect ids in pane_termios not present in any current window.
     var to_close = std.ArrayListUnmanaged(u32){};
     defer to_close.deinit(self.alloc);
 
@@ -227,7 +269,7 @@ pub fn onWindows(self: *Session, windows: anytype) void {
     while (pt_it.next()) |old_key| {
         const id = old_key.*;
         var found = false;
-        for (current_panes.items) |cur| {
+        for (all_current_panes.items) |cur| {
             if (cur == id) {
                 found = true;
                 break;
@@ -247,6 +289,20 @@ pub fn onWindows(self: *Session, windows: anytype) void {
             "tmux onWindows: requested close session_id={d} pane_id={d}",
             .{ self.id, pane_id },
         );
+    }
+
+    // Prune stale window_anchors entries for windows that no longer exist.
+    var stale_windows = std.ArrayListUnmanaged(usize){};
+    defer stale_windows.deinit(self.alloc);
+    var wa_it = self.window_anchors.keyIterator();
+    while (wa_it.next()) |wid| {
+        if (!current_window_ids.contains(wid.*)) {
+            stale_windows.append(self.alloc, wid.*) catch continue;
+        }
+    }
+    for (stale_windows.items) |wid| {
+        _ = self.window_anchors.remove(wid);
+        log.info("tmux onWindows: removed stale window_anchor window_id={d}", .{wid});
     }
 }
 

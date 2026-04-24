@@ -260,12 +260,12 @@ Trigger: `close_window` on session's Ghostty window, `close` on controller statu
    - **✅ M3a — Multi-pane layout (single window).** All panes in the first tmux window render as splits via new `.tmux_new_split` / `.tmux_close_pane` apprt actions. Session.onWindows diffs panes against `pane_termios` on each `.windows` event. GTK handlers implemented; macOS stubbed. *(Completed 2026-04-24; commits `619ba391a..b10bc7afe`.)*
    - **M3b — Multi-window tabs.** Multiple tmux windows render as Ghostty tabs. Deferred.
 4. **M4 — History seeding.** `capture-pane` on attach, watermark/dedupe against first live `%output`. **Deferred.** Design note: `Viewer.pane_history` state already issues `capture-pane` and the bytes flow through `receivedOutput` internally, but that internal path doesn't currently emit the M2c `.output` action (command responses vs. `%output` notifications take different Viewer paths). To complete M4: (a) add a second `.output`-like emission inside the pane_history handling so bytes reach `Session.routeOutput`, (b) Session buffers bytes per-pane_id until the PaneSurface's Termio is registered, then flushes on `registerPaneTermio`. Estimated 4-5 tasks.
-5. **M5 — Sizing and crosshatch.** `refresh-client -C` on click-in-pane. `window-size latest`. `drawCrosshatch()` primitive. Authoritative-size clamping.
-6. **M6 — Status view.** `.tmux_status` render mode, Detach / Kill / Logs button hit-handling.
-7. **M7 — Command translation.** All Ghostty action → tmux command mappings, kill-* actions, hint notifications for no-op close_tab / close_surface.
-8. **M8 — Error states.** `.lost` overlay, `%error` logging, reattach affordance.
-9. **M9 — Multi-session.** Verify two independent `Session`s on the same server behave cleanly.
-10. **M10 — Cross-platform and polish.** GTK apprt parity (crosshatch + status view on both), docs, example config.
+5. **M5 — Sizing and crosshatch.** `refresh-client -C` on click-in-pane. `window-size latest`. `drawCrosshatch()` primitive. Authoritative-size clamping. **Deferred.**
+6. **M6 — Status view.** `.tmux_status` render mode, Detach / Kill / Logs button hit-handling. **Deferred.**
+7. **M7 — Command translation.** All Ghostty action → tmux command mappings, kill-* actions, hint notifications for no-op close_tab / close_surface. **Deferred.**
+8. **M8 — Error states.** `.lost` overlay, `%error` logging, reattach affordance. **Deferred.**
+9. **M9 — Multi-session.** Verify two independent `Session`s on the same server behave cleanly. **Deferred.**
+10. **M10 — Cross-platform and polish.** GTK apprt parity (crosshatch + status view on both), docs, example config. Swift handlers for the new `tmux_new_window` / `tmux_new_split` / `tmux_close_pane` embedded apprt actions (`ghostty.h` already declares them; macOS host needs to implement them). **Deferred.**
 
 Stopping at M5 is "dogfoodable." M6+ is polish.
 

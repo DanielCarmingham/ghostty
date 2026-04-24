@@ -103,10 +103,19 @@ pub fn resize(
     grid_size: renderer.GridSize,
     screen_size: renderer.ScreenSize,
 ) !void {
-    _ = self;
-    _ = grid_size;
     _ = screen_size;
-    // M1: no-op. refresh-client -C dispatch is M5.
+    // Tell tmux we're this big. `window-size latest` (set by Session at
+    // attach time) causes tmux to pick the last-active client's size
+    // for pane arbitration, so this refresh-client effectively claims
+    // size ownership when the user resizes the Ghostty window hosting
+    // this pane. Failures are non-fatal (size doesn't change; user may
+    // see crosshatch).
+    self.session.sendCommand(
+        "refresh-client -C {d}x{d}",
+        .{ grid_size.columns, grid_size.rows },
+    ) catch |err| {
+        log.warn("tmux resize: refresh-client failed err={}", .{err});
+    };
 }
 
 pub fn queueWrite(

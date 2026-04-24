@@ -45,6 +45,12 @@ app_rt_app: *anyopaque,
 /// Stored as *anyopaque to avoid a circular terminal→termio→terminal import.
 pane_termios: std.AutoHashMapUnmanaged(u32, *anyopaque) = .{},
 
+/// Bytes buffered for panes whose Termio hasn't registered yet.
+/// Flushed (and freed) on registerPaneTermio for the matching id.
+/// Essential for capturing pane_history output that arrives before
+/// the PaneSurface is constructed.
+pane_output_buffers: std.AutoHashMapUnmanaged(u32, std.ArrayListUnmanaged(u8)) = .{},
+
 /// Per-tmux-window anchor pane id, keyed by tmux window id (usize).
 /// Tracks the first pane seen in each tmux window so that subsequent
 /// panes in the same window can split off it. Entries are added when
@@ -66,10 +72,14 @@ pub fn init(
         .app_rt_app = app_rt_app,
         .pane_termios = .{},
         .window_anchors = .{},
+        .pane_output_buffers = .{},
     };
 }
 
 pub fn deinit(self: *Session) void {
+    var buf_it = self.pane_output_buffers.valueIterator();
+    while (buf_it.next()) |buf| buf.*.deinit(self.alloc);
+    self.pane_output_buffers.deinit(self.alloc);
     self.pane_termios.deinit(self.alloc);
     self.window_anchors.deinit(self.alloc);
 }
@@ -82,6 +92,18 @@ pub fn registerPaneTermio(
     termio_ptr: *anyopaque,
 ) !void {
     try self.pane_termios.put(self.alloc, pane_id, termio_ptr);
+
+    // Flush any bytes we buffered while this pane was not registered.
+    if (self.pane_output_buffers.fetchRemove(pane_id)) |entry| {
+        var buf = entry.value;
+        defer buf.deinit(self.alloc);
+        const termio = @import("../../termio.zig");
+        const t: *termio.Termio = @ptrCast(@alignCast(termio_ptr));
+        if (buf.items.len > 0) {
+            log.info("tmux flushing {d} buffered bytes for pane {d} on registration", .{ buf.items.len, pane_id });
+            t.processOutput(buf.items);
+        }
+    }
 }
 
 /// Remove a pane's Termio from the routing map. Idempotent.
@@ -93,19 +115,27 @@ pub fn unregisterPaneTermio(self: *Session, pane_id: u32) void {
 /// Route a tmux %output payload to the target pane's Termio. Looks up
 /// the registered Termio by pane_id and calls processOutput on it —
 /// which acquires its own mutex, so this is safe to call from any
-/// thread. No-op if the pane isn't registered (e.g., %output arrives
-/// before Surface.initTmux finishes, or after unregister).
+/// thread. If the pane isn't registered yet (e.g., %output arrives
+/// before Surface.initTmux finishes), bytes are buffered per-pane and
+/// flushed automatically when registerPaneTermio is called.
 pub fn routeOutput(self: *Session, pane_id: u32, bytes: []const u8) void {
-    const opaque_ptr = self.pane_termios.get(pane_id) orelse {
-        log.info(
-            "tmux routeOutput: no termio registered for pane {d}; dropping {d} bytes",
-            .{ pane_id, bytes.len },
-        );
+    if (self.pane_termios.get(pane_id)) |opaque_ptr| {
+        const termio = @import("../../termio.zig");
+        const termio_ptr: *termio.Termio = @ptrCast(@alignCast(opaque_ptr));
+        termio_ptr.processOutput(bytes);
+        return;
+    }
+
+    // No registered termio — buffer for later flush on registerPaneTermio.
+    const gop = self.pane_output_buffers.getOrPut(self.alloc, pane_id) catch |err| {
+        log.warn("tmux routeOutput: buffer alloc failed err={} dropping {d} bytes", .{ err, bytes.len });
         return;
     };
-    const termio = @import("../../termio.zig");
-    const termio_ptr: *termio.Termio = @ptrCast(@alignCast(opaque_ptr));
-    termio_ptr.processOutput(bytes);
+    if (!gop.found_existing) gop.value_ptr.* = .{};
+    gop.value_ptr.appendSlice(self.alloc, bytes) catch |err| {
+        log.warn("tmux routeOutput: buffer append failed err={} dropping {d} bytes", .{ err, bytes.len });
+        return;
+    };
 }
 
 /// Post raw bytes to the controller Surface's termio mailbox via
@@ -419,4 +449,25 @@ test "Session.routeOutput signature" {
         break :blk false;
     };
     try testing.expect(found);
+}
+
+test "Session buffers routeOutput bytes before register" {
+    const testing = std.testing;
+    var dummy: u8 = 0;
+    var session = try Session.init(
+        testing.allocator,
+        0,
+        @ptrCast(&dummy),
+        @ptrCast(&dummy),
+        @ptrCast(&dummy),
+    );
+    defer session.deinit();
+
+    // Route output for an unregistered pane — buffered, not dropped.
+    session.routeOutput(7, "hello");
+    session.routeOutput(7, " world");
+    try testing.expect(session.pane_output_buffers.contains(7));
+    const buf = session.pane_output_buffers.get(7).?;
+    try testing.expectEqualStrings("hello world", buf.items);
+    // (flush-on-register is tested via integration; here we just verify buffering happens.)
 }

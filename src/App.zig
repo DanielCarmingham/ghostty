@@ -473,6 +473,23 @@ pub fn lookupTmuxSession(self: *App, id: terminal.tmux.Session.Id) ?*terminal.tm
     return self.tmux_sessions.get(id);
 }
 
+/// Look up the opaque `*Termio` pointer registered for the given
+/// (session_id, pane_id). Returns null if the session does not exist
+/// or the pane has not been registered yet (race: layout-change
+/// arrived before the Surface was constructed).
+///
+/// Callers in apprts use this to walk back to their own Surface type
+/// via `@fieldParentPtr("io", termio_ptr)` followed by a runtime-specific
+/// `core_surface.rt_surface` step.
+pub fn lookupTmuxPaneTermio(
+    self: *App,
+    session_id: terminal.tmux.Session.Id,
+    pane_id: u32,
+) ?*anyopaque {
+    const session = self.tmux_sessions.get(session_id) orelse return null;
+    return session.pane_termios.get(pane_id);
+}
+
 /// Create a new window
 pub fn newWindow(self: *App, rt_app: *apprt.App, msg: Message.NewWindow) !void {
     const target: apprt.Target = target: {
@@ -985,4 +1002,49 @@ test "App.lookupTmuxSession returns Session pointer for known id" {
     const id = session.id; // save before detach frees the allocation
     app.tmuxDetach(id);
     try testing.expect(app.lookupTmuxSession(id) == null);
+}
+
+test "App.lookupTmuxPaneTermio returns null when session unknown" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    var app: App = undefined;
+    try app.init(alloc);
+    defer app.deinit();
+
+    try testing.expect(app.lookupTmuxPaneTermio(0, 1) == null);
+}
+
+test "App.lookupTmuxPaneTermio returns null when pane unregistered" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    var app: App = undefined;
+    try app.init(alloc);
+    defer app.deinit();
+
+    var fake_surface: u8 = 0;
+    var fake_rt: u8 = 0;
+    const session = try app.tmuxAttach(@ptrCast(&fake_surface), @ptrCast(&fake_rt));
+
+    try testing.expect(app.lookupTmuxPaneTermio(session.id, 42) == null);
+}
+
+test "App.lookupTmuxPaneTermio returns the registered termio pointer" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    var app: App = undefined;
+    try app.init(alloc);
+    defer app.deinit();
+
+    var fake_surface: u8 = 0;
+    var fake_rt: u8 = 0;
+    const session = try app.tmuxAttach(@ptrCast(&fake_surface), @ptrCast(&fake_rt));
+
+    var fake_termio: u8 = 0;
+    try session.pane_termios.put(alloc, 42, @ptrCast(&fake_termio));
+
+    const got = app.lookupTmuxPaneTermio(session.id, 42);
+    try testing.expect(got == @as(?*anyopaque, @ptrCast(&fake_termio)));
 }

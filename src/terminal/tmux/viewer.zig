@@ -907,12 +907,16 @@ pub const Viewer = struct {
             });
         }
 
-        // Setup our windows action so the caller can process GUI
-        // window changes.
-        try actions.append(arena_alloc, .{ .windows = windows.items });
-
-        // Sync up our layouts. This will populate unknown panes, prune, etc.
+        // Sync up our layouts. As a side effect, self.windows is replaced
+        // with a clone of `windows` (see syncLayouts). After this call,
+        // self.windows.items is the stable slice; our local `windows`
+        // backing buffer is about to be freed by the defer above.
         try self.syncLayouts(windows.items);
+
+        // Setup our windows action using the stable self.windows slice
+        // (NOT the local `windows.items` which is about to be freed).
+        // Without this, callers that iterate `.windows` see freed memory.
+        try actions.append(arena_alloc, .{ .windows = self.windows.items });
     }
 
     fn receivedPaneState(

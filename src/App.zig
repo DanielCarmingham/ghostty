@@ -466,6 +466,13 @@ pub fn tmuxDetach(self: *App, id: terminal.tmux.Session.Id) void {
     self.alloc.destroy(kv.value);
 }
 
+/// Look up a tmux Session by its locally-minted id. Returns null if not
+/// found. Callers must not retain the pointer past the next mailbox drain
+/// (the App may detach the Session in response to a controller exit).
+pub fn lookupTmuxSession(self: *App, id: terminal.tmux.Session.Id) ?*terminal.tmux.Session {
+    return self.tmux_sessions.get(id);
+}
+
 /// Create a new window
 pub fn newWindow(self: *App, rt_app: *apprt.App, msg: Message.NewWindow) !void {
     const target: apprt.Target = target: {
@@ -946,4 +953,36 @@ test "App supports multiple concurrent tmux sessions" {
 
     app.tmuxDetach(session_b.id);
     try testing.expectEqual(@as(usize, 0), app.tmux_sessions.count());
+}
+
+test "App.lookupTmuxSession returns null for unknown id" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    var app: App = undefined;
+    try app.init(alloc);
+    defer app.deinit();
+
+    try testing.expect(app.lookupTmuxSession(0) == null);
+    try testing.expect(app.lookupTmuxSession(99) == null);
+}
+
+test "App.lookupTmuxSession returns Session pointer for known id" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    var app: App = undefined;
+    try app.init(alloc);
+    defer app.deinit();
+
+    var fake_surface: u8 = 0;
+    var fake_rt: u8 = 0;
+    const session = try app.tmuxAttach(@ptrCast(&fake_surface), @ptrCast(&fake_rt));
+
+    const found = app.lookupTmuxSession(session.id);
+    try testing.expect(found == session);
+
+    const id = session.id; // save before detach frees the allocation
+    app.tmuxDetach(id);
+    try testing.expect(app.lookupTmuxSession(id) == null);
 }

@@ -341,9 +341,14 @@ extension Ghostty {
             ) { [weak self] event in self?.localEventHandler(event) }
 
             // Setup our surface. This will also initialize all the terminal IO.
+            // tmux-backed surfaces use the parallel ghostty_surface_new_tmux
+            // entrypoint, which calls Surface.initTmux instead of Surface.init.
             let surface_cfg = baseConfig ?? SurfaceConfiguration()
             let surface = surface_cfg.withCValue(view: self) { surface_cfg_c in
-                ghostty_surface_new(app, &surface_cfg_c)
+                if let tmux = surface_cfg.tmux {
+                    return ghostty_surface_new_tmux(app, &surface_cfg_c, tmux.session.cValue, tmux.paneID)
+                }
+                return ghostty_surface_new(app, &surface_cfg_c)
             }
             guard let surface = surface else {
                 self.error = Ghostty.Error.apiFailed

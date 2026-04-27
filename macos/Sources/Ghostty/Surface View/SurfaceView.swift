@@ -635,6 +635,16 @@ extension Ghostty {
         /// Context for surface creation
         var context: ghostty_surface_context_e = GHOSTTY_SURFACE_CONTEXT_WINDOW
 
+        /// If set, this surface is backed by a tmux pane instead of
+        /// spawning a subprocess. The session and paneID identify the
+        /// tmux pane to bind to.
+        var tmux: TmuxBacking?
+
+        struct TmuxBacking {
+            let session: Ghostty.TmuxSession
+            let paneID: UInt32
+        }
+
         init() {}
 
         init(from config: ghostty_surface_config_s) {

@@ -625,8 +625,11 @@ pub const Surface = struct {
         try app.core_app.addSurface(self);
         errdefer app.core_app.deleteSurface(self);
 
-        // Shallow copy the config; tmux Surfaces don't honor working-dir,
-        // command, env, or initial-input options because tmux owns the process.
+        // Shallow copy the config. tmux Surfaces ignore opts.command, env,
+        // initial_input, and wait_after_command (tmux owns the subprocess),
+        // and they ignore opts.working_directory (tmux's pane already has a
+        // cwd). Working-directory inheritance via newConfig still applies so
+        // sibling-pane cwd inheritance works the same as a normal split.
         var config = try apprt.surface.newConfig(app.core_app, &app.config, opts.context);
         defer config.deinit();
 

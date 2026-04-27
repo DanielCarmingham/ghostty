@@ -403,6 +403,18 @@ extension Ghostty.Notification {
     /// New window. Has base surface config requested in userinfo.
     static let ghosttyNewWindow = Notification.Name("com.mitchellh.ghostty.newWindow")
 
+    /// A tmux pane became a new top-level window. object=nil.
+    /// userInfo: NewSurfaceConfigKey -> Ghostty.SurfaceConfiguration (with .tmux set)
+    static let ghosttyTmuxNewWindow = Notification.Name("com.mitchellh.ghostty.tmuxNewWindow")
+
+    /// A tmux pane became a new tab in an existing window. object=anchor SurfaceView.
+    /// userInfo: NewSurfaceConfigKey -> Ghostty.SurfaceConfiguration (with .tmux set)
+    static let ghosttyTmuxNewTab = Notification.Name("com.mitchellh.ghostty.tmuxNewTab")
+
+    /// A tmux pane became a new split off of an existing pane. object=anchor SurfaceView.
+    /// userInfo: NewSurfaceConfigKey -> Ghostty.SurfaceConfiguration (with .tmux set)
+    static let ghosttyTmuxNewSplit = Notification.Name("com.mitchellh.ghostty.tmuxNewSplit")
+
     /// Present terminal. Bring the surface's window to focus without activating the app.
     static let ghosttyPresentTerminal = Notification.Name("com.mitchellh.ghostty.presentTerminal")
 

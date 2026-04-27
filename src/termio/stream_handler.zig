@@ -13,6 +13,8 @@ const terminal = @import("../terminal/main.zig");
 const terminfo = @import("../terminfo/main.zig");
 const posix = std.posix;
 
+const TmuxPending = @import("tmux_pending.zig");
+
 const log = std.log.scoped(.io_handler);
 
 /// This is used as the handler for the terminal.Stream type. This is
@@ -84,6 +86,12 @@ pub const StreamHandler = struct {
     tmux_session: if (tmux_enabled) ?*terminal.tmux.Session else void =
         if (tmux_enabled) null else {},
 
+    /// Buffers tmux events that arrive on the IO thread before the
+    /// `tmux_session` pointer is delivered (M2a startup race). Drained
+    /// the moment the pointer arrives via `drainTmuxPending`.
+    tmux_pending: if (tmux_enabled) TmuxPending else void =
+        if (tmux_enabled) .{} else {},
+
     /// This is set to true when a message was written to the termio
     /// mailbox. This can be used by callers to determine if they need
     /// to wake up the termio thread.
@@ -102,6 +110,10 @@ pub const StreamHandler = struct {
         self.apc.deinit();
         self.dcs.deinit();
         if (comptime tmux_enabled) tmux: {
+            // Free any events buffered against a session pointer that never
+            // arrived (subprocess died mid-roundtrip).
+            self.tmux_pending.deinit(self.alloc);
+
             // If we have a live Session, request detach so App can unregister
             // and destroy it. This covers the case where the controller
             // subprocess dies without emitting DCS .exit (e.g., tmux server
@@ -120,6 +132,32 @@ pub const StreamHandler = struct {
             self.alloc.destroy(viewer);
             self.tmux_viewer = null;
         }
+    }
+
+    /// Hand off any tmux events buffered against `tmux_session == null`
+    /// (the M2a startup race) now that the session pointer is set.
+    /// Called by the IO thread immediately after `tmux_session_attached`.
+    pub fn drainTmuxPending(self: *StreamHandler) void {
+        if (comptime !tmux_enabled) return;
+        const session = self.tmux_session orelse return;
+        const viewer = self.tmux_viewer orelse return;
+
+        const Ctx = struct {
+            session: *terminal.tmux.Session,
+            viewer: *terminal.tmux.Viewer,
+
+            pub fn flushWindows(ctx: @This()) void {
+                ctx.session.onWindows(ctx.viewer.windows.items);
+            }
+            pub fn flushOutput(ctx: @This(), pane_id: usize, bytes: []const u8) void {
+                ctx.session.routeOutput(@intCast(pane_id), bytes);
+            }
+        };
+
+        self.tmux_pending.drain(self.alloc, Ctx{
+            .session = session,
+            .viewer = viewer,
+        });
     }
 
     /// This queues a render operation with the renderer thread. The render
@@ -451,6 +489,10 @@ pub const StreamHandler = struct {
                             self.tmux_viewer = null;
                         }
 
+                        // Drop any events buffered while waiting for the
+                        // session pointer. The session is going away.
+                        self.tmux_pending.deinit(self.alloc);
+
                         // Request Session teardown. If tmux_session is still null
                         // (DCS .exit arrived before the App reply), the App ignores
                         // the detach since no matching id is registered (idempotent).
@@ -508,14 +550,11 @@ pub const StreamHandler = struct {
                                 session.onWindows(windows);
                             } else {
                                 // Session pointer hasn't arrived yet (App
-                                // roundtrip still pending). tmux will
-                                // re-emit .windows after the next
-                                // %layout-change so this is self-correcting.
-                                log.info(
-                                    "tmux windows received before session pointer; " ++
-                                        "count={d}, waiting for roundtrip",
-                                    .{windows.len},
-                                );
+                                // roundtrip still pending). Buffer so the
+                                // event isn't lost if no future
+                                // %layout-change re-emits it (e.g., a fresh
+                                // tmux -CC new-session sequence).
+                                self.tmux_pending.markWindows();
                             }
                         },
 
@@ -523,10 +562,16 @@ pub const StreamHandler = struct {
                             if (self.tmux_session) |session| {
                                 session.routeOutput(@intCast(out.pane_id), out.bytes);
                             } else {
-                                log.warn(
-                                    "tmux output for pane {d} arrived before session pointer; dropping {d} bytes",
-                                    .{ out.pane_id, out.bytes.len },
-                                );
+                                self.tmux_pending.bufferOutput(
+                                    self.alloc,
+                                    out.pane_id,
+                                    out.bytes,
+                                ) catch |err| {
+                                    log.warn(
+                                        "tmux output for pane {d} buffer failed err={} dropping {d} bytes",
+                                        .{ out.pane_id, err, out.bytes.len },
+                                    );
+                                };
                             }
                         },
                     }

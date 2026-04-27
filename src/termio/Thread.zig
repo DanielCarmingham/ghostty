@@ -366,6 +366,7 @@ fn drainMailbox(
                     return;
                 }
                 handler.tmux_session = session;
+                handler.drainTmuxPending();
             },
         }
     }

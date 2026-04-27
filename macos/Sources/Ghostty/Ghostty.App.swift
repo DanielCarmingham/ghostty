@@ -671,6 +671,18 @@ extension Ghostty {
                 return showChildExited(app, target: target, v: action.action.child_exited)
             case GHOSTTY_ACTION_COPY_TITLE_TO_CLIPBOARD:
                 return copyTitleToClipboard(app, target: target)
+
+            case GHOSTTY_ACTION_TMUX_NEW_WINDOW:
+                return tmuxNewWindow(app, v: action.action.tmux_new_window)
+
+            case GHOSTTY_ACTION_TMUX_NEW_SPLIT:
+                return tmuxNewSplit(app, v: action.action.tmux_new_split)
+
+            case GHOSTTY_ACTION_TMUX_NEW_TAB:
+                return tmuxNewTab(app, v: action.action.tmux_new_tab)
+
+            case GHOSTTY_ACTION_TMUX_CLOSE_PANE:
+                return tmuxClosePane(app, v: action.action.tmux_close_pane)
             default:
                 Ghostty.logger.warning("unknown action action=\(action.tag.rawValue)")
                 return false
@@ -874,6 +886,98 @@ extension Ghostty {
             default:
                 assertionFailure()
             }
+        }
+
+        // MARK: - tmux Action Handlers
+
+        /// Build a SurfaceConfiguration with tmux backing for the given session/pane.
+        private static func tmuxConfig(
+            sessionID: UInt32,
+            paneID: UInt32,
+            on app: ghostty_app_t,
+            context: ghostty_surface_context_e
+        ) -> Ghostty.SurfaceConfiguration? {
+            guard let session = Ghostty.TmuxSession.lookup(app: app, sessionID: sessionID) else {
+                Ghostty.logger.warning("tmux action: session_id=\(sessionID) not found")
+                return nil
+            }
+            var cfg = Ghostty.SurfaceConfiguration()
+            cfg.tmux = .init(session: session, paneID: paneID)
+            cfg.context = context
+            return cfg
+        }
+
+        private static func tmuxNewWindow(_ app: ghostty_app_t, v: ghostty_action_tmux_new_window_s) -> Bool {
+            guard let cfg = tmuxConfig(
+                sessionID: v.session_id,
+                paneID: v.pane_id,
+                on: app,
+                context: GHOSTTY_SURFACE_CONTEXT_WINDOW
+            ) else { return false }
+
+            NotificationCenter.default.post(
+                name: Notification.ghosttyTmuxNewWindow,
+                object: nil,
+                userInfo: [Notification.NewSurfaceConfigKey: cfg]
+            )
+            return true
+        }
+
+        private static func tmuxNewTab(_ app: ghostty_app_t, v: ghostty_action_tmux_new_tab_s) -> Bool {
+            guard let anchor = ghostty_surface_for_tmux_pane(app, v.session_id, v.anchor_pane_id) else {
+                Ghostty.logger.warning("tmux_new_tab: anchor pane \(v.anchor_pane_id) not registered")
+                return false
+            }
+            guard let anchorView = self.surfaceView(from: anchor) else { return false }
+            guard let cfg = tmuxConfig(
+                sessionID: v.session_id,
+                paneID: v.pane_id,
+                on: app,
+                context: GHOSTTY_SURFACE_CONTEXT_TAB
+            ) else { return false }
+
+            NotificationCenter.default.post(
+                name: Notification.ghosttyTmuxNewTab,
+                object: anchorView,
+                userInfo: [Notification.NewSurfaceConfigKey: cfg]
+            )
+            return true
+        }
+
+        private static func tmuxNewSplit(_ app: ghostty_app_t, v: ghostty_action_tmux_new_split_s) -> Bool {
+            guard let anchor = ghostty_surface_for_tmux_pane(app, v.session_id, v.anchor_pane_id) else {
+                Ghostty.logger.warning("tmux_new_split: anchor pane \(v.anchor_pane_id) not registered")
+                return false
+            }
+            guard let anchorView = self.surfaceView(from: anchor) else { return false }
+            guard let cfg = tmuxConfig(
+                sessionID: v.session_id,
+                paneID: v.pane_id,
+                on: app,
+                context: GHOSTTY_SURFACE_CONTEXT_SPLIT
+            ) else { return false }
+
+            NotificationCenter.default.post(
+                name: Notification.ghosttyTmuxNewSplit,
+                object: anchorView,
+                userInfo: [
+                    "direction": GHOSTTY_SPLIT_DIRECTION_RIGHT,
+                    Notification.NewSurfaceConfigKey: cfg,
+                ]
+            )
+            return true
+        }
+
+        private static func tmuxClosePane(_ app: ghostty_app_t, v: ghostty_action_tmux_close_pane_s) -> Bool {
+            guard let surface = ghostty_surface_for_tmux_pane(app, v.session_id, v.pane_id) else {
+                Ghostty.logger.warning("tmux_close_pane: pane \(v.pane_id) not registered")
+                return false
+            }
+            // Same close path as user-initiated kill-pane; flows through
+            // ghostty_surface_request_close → core_surface.close →
+            // ghosttyCloseSurface notification → BaseTerminalController.
+            ghostty_surface_request_close(surface)
+            return true
         }
 
         private static func presentTerminal(

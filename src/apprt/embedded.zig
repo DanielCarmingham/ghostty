@@ -593,6 +593,61 @@ pub const Surface = struct {
         }
     }
 
+    /// Initialize a Surface backed by an existing tmux pane. The standard
+    /// `init` path spawns a subprocess via Termio.Exec; this path uses
+    /// Termio.Tmux which routes bytes through the controller surface's
+    /// session.
+    ///
+    /// `session` and `pane_id` identify the tmux pane this Surface
+    /// represents. The session must remain valid for the lifetime of the
+    /// Surface (App.tmux_sessions owns it).
+    pub fn initTmux(
+        self: *Surface,
+        app: *App,
+        opts: Options,
+        session: *terminal.tmux.Session,
+        pane_id: u32,
+    ) !void {
+        self.* = .{
+            .app = app,
+            .platform = try .init(opts.platform_tag, opts.platform),
+            .userdata = opts.userdata,
+            .core_surface = undefined,
+            .content_scale = .{
+                .x = @floatCast(opts.scale_factor),
+                .y = @floatCast(opts.scale_factor),
+            },
+            .size = .{ .width = 800, .height = 600 },
+            .cursor_pos = .{ .x = -1, .y = -1 },
+        };
+
+        // Add ourselves to the list of surfaces on the app.
+        try app.core_app.addSurface(self);
+        errdefer app.core_app.deleteSurface(self);
+
+        // Shallow copy the config; tmux Surfaces don't honor working-dir,
+        // command, env, or initial-input options because tmux owns the process.
+        var config = try apprt.surface.newConfig(app.core_app, &app.config, opts.context);
+        defer config.deinit();
+
+        try self.core_surface.initTmux(
+            app.core_app.alloc,
+            &config,
+            app.core_app,
+            app,
+            self,
+            session,
+            pane_id,
+        );
+        errdefer self.core_surface.deinit();
+
+        if (opts.font_size != 0) {
+            var font_size = self.core_surface.font_size;
+            font_size.points = opts.font_size;
+            try self.core_surface.setFontSize(font_size);
+        }
+    }
+
     pub fn deinit(self: *Surface) void {
         // Shut down our inspector
         self.freeInspector();

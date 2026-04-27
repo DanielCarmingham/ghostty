@@ -268,6 +268,16 @@ class AppDelegate: NSObject,
             selector: #selector(ghosttyNewTab(_:)),
             name: Ghostty.Notification.ghosttyNewTab,
             object: nil)
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(ghosttyTmuxNewWindow(_:)),
+            name: Ghostty.Notification.ghosttyTmuxNewWindow,
+            object: nil)
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(ghosttyTmuxNewTab(_:)),
+            name: Ghostty.Notification.ghosttyTmuxNewTab,
+            object: nil)
 
         // Configure user notifications
         let actions = [
@@ -738,6 +748,25 @@ class AppDelegate: NSObject,
         let config = configAny as? Ghostty.SurfaceConfiguration
 
         _ = TerminalController.newTab(ghostty, from: window, withBaseConfig: config)
+    }
+
+    @objc private func ghosttyTmuxNewWindow(_ notification: Notification) {
+        guard let config = notification.userInfo?[Ghostty.Notification.NewSurfaceConfigKey] as? Ghostty.SurfaceConfiguration else { return }
+        _ = TerminalController.newTmuxWindow(ghostty, withBaseConfig: config)
+    }
+
+    @objc private func ghosttyTmuxNewTab(_ notification: Notification) {
+        guard let anchor = notification.object as? Ghostty.SurfaceView else { return }
+        guard let window = anchor.window else {
+            // Anchor isn't on screen yet; fall back to a new window.
+            if let config = notification.userInfo?[Ghostty.Notification.NewSurfaceConfigKey] as? Ghostty.SurfaceConfiguration {
+                _ = TerminalController.newTmuxWindow(ghostty, withBaseConfig: config)
+            }
+            return
+        }
+        guard window.windowController is TerminalController else { return }
+        guard let config = notification.userInfo?[Ghostty.Notification.NewSurfaceConfigKey] as? Ghostty.SurfaceConfiguration else { return }
+        _ = TerminalController.newTmuxTab(ghostty, from: window, withBaseConfig: config)
     }
 
     private func setDockBadge() {

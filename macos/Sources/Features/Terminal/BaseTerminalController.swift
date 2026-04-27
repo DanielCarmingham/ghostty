@@ -185,6 +185,11 @@ class BaseTerminalController: NSWindowController,
             object: nil)
         center.addObserver(
             self,
+            selector: #selector(ghosttyDidTmuxNewSplit(_:)),
+            name: Ghostty.Notification.ghosttyTmuxNewSplit,
+            object: nil)
+        center.addObserver(
+            self,
             selector: #selector(ghosttyDidEqualizeSplits(_:)),
             name: Ghostty.Notification.didEqualizeSplits,
             object: nil)
@@ -621,6 +626,16 @@ class BaseTerminalController: NSWindowController,
         }
 
         newSplit(at: oldView, direction: splitDirection, baseConfig: config)
+    }
+
+    @objc private func ghosttyDidTmuxNewSplit(_ notification: Notification) {
+        // The anchor must be within our tree.
+        guard let anchor = notification.object as? Ghostty.SurfaceView else { return }
+        guard surfaceTree.root?.node(view: anchor) != nil else { return }
+
+        guard let config = notification.userInfo?[Ghostty.Notification.NewSurfaceConfigKey] as? Ghostty.SurfaceConfiguration else { return }
+
+        newTmuxSplit(at: anchor, baseConfig: config)
     }
 
     @objc private func ghosttyDidEqualizeSplits(_ notification: Notification) {

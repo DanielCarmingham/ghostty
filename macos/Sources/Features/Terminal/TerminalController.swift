@@ -517,6 +517,32 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
         return controller
     }
 
+    /// Create a new window whose first surface is bound to a tmux pane.
+    /// `config.tmux` must be set; otherwise this just falls through to the
+    /// regular new-window path.
+    @discardableResult
+    static func newTmuxWindow(
+        _ ghostty: Ghostty.App,
+        withBaseConfig baseConfig: Ghostty.SurfaceConfiguration,
+        withParent explicitParent: NSWindow? = nil
+    ) -> TerminalController {
+        // Identical control flow to newWindow; the tmux backing is carried
+        // through baseConfig.tmux and consumed inside SurfaceView init.
+        return newWindow(ghostty, withBaseConfig: baseConfig, withParent: explicitParent)
+    }
+
+    /// Create a new tab in `parent`'s tab group whose surface is bound to
+    /// a tmux pane. Falls through to a new window if `parent` is not a
+    /// TerminalController.
+    @discardableResult
+    static func newTmuxTab(
+        _ ghostty: Ghostty.App,
+        from parent: NSWindow?,
+        withBaseConfig baseConfig: Ghostty.SurfaceConfiguration
+    ) -> TerminalController? {
+        return newTab(ghostty, from: parent, withBaseConfig: baseConfig)
+    }
+
     // MARK: - Methods
 
     @objc private func ghosttyConfigDidChange(_ notification: Notification) {

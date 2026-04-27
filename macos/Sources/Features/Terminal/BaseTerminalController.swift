@@ -269,6 +269,15 @@ class BaseTerminalController: NSWindowController,
         return newView
     }
 
+    func newTmuxSplit(
+        at: Ghostty.SurfaceView,
+        baseConfig: Ghostty.SurfaceConfiguration
+    ) {
+        // Identical to newSplit but always to the right and with the tmux
+        // backing carried through baseConfig.
+        newSplit(at: at, direction: .right, baseConfig: baseConfig)
+    }
+
     /// Move focus to a surface view.
     func focusSurface(_ view: Ghostty.SurfaceView) {
         // Check if target surface is in our tree

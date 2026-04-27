@@ -1212,11 +1212,14 @@ ghostty_surface_t ghostty_surface_for_tmux_pane(
 );
 
 // Construct a new Surface backed by an existing tmux pane. The
-// command / working-directory / env / initial-input fields of `config`
-// are ignored (tmux owns the process).
+// command, env, initial-input, wait-after-command, and working-directory
+// fields of `config` are ignored (tmux owns the subprocess and its
+// pane already has a cwd). Working-directory inheritance via newConfig
+// still applies, so sibling-pane cwd inheritance works the same as a
+// normal split.
 ghostty_surface_t ghostty_surface_new_tmux(
     ghostty_app_t,
-    ghostty_surface_config_s* config,
+    const ghostty_surface_config_s* config,
     ghostty_tmux_session_t session,
     uint32_t pane_id
 );

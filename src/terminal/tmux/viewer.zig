@@ -1141,20 +1141,25 @@ pub const Viewer = struct {
         const pane: *Pane = entry.value_ptr;
         const t: *Terminal = &pane.terminal;
 
-        var stream = t.vtStream();
-        defer stream.deinit();
-        stream.nextSlice(data);
-
-        // Emit an .output action so callers can route the raw bytes.
-        // We dupe the bytes into the action arena so they outlive `data`
-        // for the duration of this next() call.
+        // tmux -CC encodes control bytes as backslash-octal escapes inside
+        // %output payloads (e.g. "\033[1m"). Decode once into the action
+        // arena before feeding either the internal pane terminal or any
+        // downstream pane Termio.
         var arena = self.action_arena.promote(self.alloc);
         defer self.action_arena = arena.state;
         const arena_alloc = arena.allocator();
-        const bytes_copy = try arena_alloc.dupe(u8, data);
+        const decoded = try decodeOutputBytes(arena_alloc, data);
+
+        var stream = t.vtStream();
+        defer stream.deinit();
+        stream.nextSlice(decoded);
+
+        // Emit an .output action so callers can route the bytes onward.
+        // The slice already lives in the action arena so it outlives this
+        // next() call automatically.
         try actions.append(arena_alloc, .{ .output = .{
             .pane_id = id,
-            .bytes = bytes_copy,
+            .bytes = decoded,
         } });
     }
 
@@ -2329,4 +2334,123 @@ test "two pane flow with pane state" {
             .contains_tags = &.{.exit},
         },
     });
+}
+
+/// Decode a tmux -CC `%output` payload back into raw bytes. Tmux escapes
+/// most control characters (and the backslash itself) inside `%output` as
+/// `\\` for backslash and `\nnn` (3 octal digits) for any other control
+/// byte. Everything else is forwarded verbatim. A trailing `\` or partial
+/// `\nn` is preserved as-is rather than dropped — defensive against
+/// malformed input.
+fn decodeOutputBytes(alloc: Allocator, src: []const u8) Allocator.Error![]u8 {
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(alloc);
+    try out.ensureTotalCapacity(alloc, src.len);
+
+    var i: usize = 0;
+    while (i < src.len) {
+        const b = src[i];
+        if (b != '\\' or i + 1 >= src.len) {
+            try out.append(alloc, b);
+            i += 1;
+            continue;
+        }
+
+        const next = src[i + 1];
+        if (next == '\\') {
+            try out.append(alloc, '\\');
+            i += 2;
+            continue;
+        }
+
+        if (i + 3 < src.len and isOctalDigit(next) and
+            isOctalDigit(src[i + 2]) and isOctalDigit(src[i + 3]))
+        {
+            const v: u8 = (@as(u8, next - '0') << 6) |
+                (@as(u8, src[i + 2] - '0') << 3) |
+                @as(u8, src[i + 3] - '0');
+            try out.append(alloc, v);
+            i += 4;
+            continue;
+        }
+
+        // Unknown escape — forward verbatim.
+        try out.append(alloc, b);
+        i += 1;
+    }
+
+    return out.toOwnedSlice(alloc);
+}
+
+inline fn isOctalDigit(b: u8) bool {
+    return b >= '0' and b <= '7';
+}
+
+test "decodeOutputBytes passes through plain ascii" {
+    const got = try decodeOutputBytes(testing.allocator, "hello world");
+    defer testing.allocator.free(got);
+    try testing.expectEqualStrings("hello world", got);
+}
+
+test "decodeOutputBytes empty input" {
+    const got = try decodeOutputBytes(testing.allocator, "");
+    defer testing.allocator.free(got);
+    try testing.expectEqualStrings("", got);
+}
+
+test "decodeOutputBytes decodes double backslash to backslash" {
+    const got = try decodeOutputBytes(testing.allocator, "a\\\\b");
+    defer testing.allocator.free(got);
+    try testing.expectEqualStrings("a\\b", got);
+}
+
+test "decodeOutputBytes decodes octal escape 033 to ESC" {
+    const got = try decodeOutputBytes(testing.allocator, "\\033[1m");
+    defer testing.allocator.free(got);
+    try testing.expectEqualSlices(u8, &.{ 0x1B, '[', '1', 'm' }, got);
+}
+
+test "decodeOutputBytes decodes a typical zsh prompt sequence" {
+    const src = "\\033[1m\\033[7m%\\033[27m\\033[0m";
+    const got = try decodeOutputBytes(testing.allocator, src);
+    defer testing.allocator.free(got);
+    try testing.expectEqualSlices(u8, &.{
+        0x1B, '[', '1',  'm',
+        0x1B, '[', '7',  'm',
+        '%',  0x1B, '[', '2',
+        '7',  'm',  0x1B, '[',
+        '0',  'm',
+    }, got);
+}
+
+test "decodeOutputBytes preserves bytes with high bit set" {
+    // Tmux only escapes control chars + backslash; UTF-8 multibyte payloads
+    // arrive verbatim.
+    const got = try decodeOutputBytes(testing.allocator, "café");
+    defer testing.allocator.free(got);
+    try testing.expectEqualStrings("café", got);
+}
+
+test "decodeOutputBytes leaves unknown escape verbatim" {
+    // Not double-backslash, not 3 octal digits → forward the backslash unchanged.
+    const got = try decodeOutputBytes(testing.allocator, "a\\xb");
+    defer testing.allocator.free(got);
+    try testing.expectEqualStrings("a\\xb", got);
+}
+
+test "decodeOutputBytes leaves trailing partial escape verbatim" {
+    const got = try decodeOutputBytes(testing.allocator, "abc\\");
+    defer testing.allocator.free(got);
+    try testing.expectEqualStrings("abc\\", got);
+
+    const got2 = try decodeOutputBytes(testing.allocator, "abc\\03");
+    defer testing.allocator.free(got2);
+    try testing.expectEqualStrings("abc\\03", got2);
+}
+
+test "decodeOutputBytes rejects non-octal in 3-digit slot" {
+    // The 9 in \\039 is not octal. Should pass through verbatim.
+    const got = try decodeOutputBytes(testing.allocator, "x\\039y");
+    defer testing.allocator.free(got);
+    try testing.expectEqualStrings("x\\039y", got);
 }

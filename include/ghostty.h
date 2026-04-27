@@ -1195,6 +1195,32 @@ GHOSTTY_API bool ghostty_surface_read_text(ghostty_surface_t,
                                               ghostty_text_s*);
 GHOSTTY_API void ghostty_surface_free_text(ghostty_surface_t, ghostty_text_s*);
 
+// Opaque handle for a tmux -CC session registered with the App.
+typedef void* ghostty_tmux_session_t;
+
+// Look up a tmux Session by its locally-minted id. Returns NULL if no
+// session is registered with that id.
+ghostty_tmux_session_t ghostty_app_tmux_session_lookup(ghostty_app_t, uint32_t session_id);
+
+// Look up the surface registered for a given tmux (session_id, pane_id).
+// Returns NULL if the session is unknown or the pane has not been
+// registered yet.
+ghostty_surface_t ghostty_surface_for_tmux_pane(
+    ghostty_app_t,
+    uint32_t session_id,
+    uint32_t pane_id
+);
+
+// Construct a new Surface backed by an existing tmux pane. The
+// command / working-directory / env / initial-input fields of `config`
+// are ignored (tmux owns the process).
+ghostty_surface_t ghostty_surface_new_tmux(
+    ghostty_app_t,
+    ghostty_surface_config_s* config,
+    ghostty_tmux_session_t session,
+    uint32_t pane_id
+);
+
 #ifdef __APPLE__
 GHOSTTY_API void ghostty_surface_set_display_id(ghostty_surface_t, uint32_t);
 GHOSTTY_API void* ghostty_surface_quicklook_font(ghostty_surface_t);

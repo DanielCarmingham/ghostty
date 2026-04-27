@@ -162,6 +162,50 @@ extension Ghostty.Action {
             }
         }
     }
+
+    struct TmuxNewWindow {
+        let sessionID: UInt32
+        let paneID: UInt32
+
+        init(c: ghostty_action_tmux_new_window_s) {
+            self.sessionID = c.session_id
+            self.paneID = c.pane_id
+        }
+    }
+
+    struct TmuxNewSplit {
+        let sessionID: UInt32
+        let paneID: UInt32
+        let anchorPaneID: UInt32
+
+        init(c: ghostty_action_tmux_new_split_s) {
+            self.sessionID = c.session_id
+            self.paneID = c.pane_id
+            self.anchorPaneID = c.anchor_pane_id
+        }
+    }
+
+    struct TmuxNewTab {
+        let sessionID: UInt32
+        let paneID: UInt32
+        let anchorPaneID: UInt32
+
+        init(c: ghostty_action_tmux_new_tab_s) {
+            self.sessionID = c.session_id
+            self.paneID = c.pane_id
+            self.anchorPaneID = c.anchor_pane_id
+        }
+    }
+
+    struct TmuxClosePane {
+        let sessionID: UInt32
+        let paneID: UInt32
+
+        init(c: ghostty_action_tmux_close_pane_s) {
+            self.sessionID = c.session_id
+            self.paneID = c.pane_id
+        }
+    }
 }
 
 // Putting the initializer in an extension preserves the automatic one.

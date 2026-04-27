@@ -15,6 +15,7 @@ const input = @import("../input.zig");
 const internal_os = @import("../os/main.zig");
 const renderer = @import("../renderer.zig");
 const terminal = @import("../terminal/main.zig");
+const termio = @import("../termio.zig");
 const CoreApp = @import("../App.zig");
 const CoreInspector = @import("../inspector/main.zig").Inspector;
 const CoreSurface = @import("../Surface.zig");
@@ -1612,6 +1613,68 @@ pub const CAPI = struct {
         opts: *const apprt.Surface.Options,
     ) !*Surface {
         return try app.newSurface(opts.*);
+    }
+
+    /// Look up a tmux Session by id. Returns an opaque pointer suitable for
+    /// passing back to `ghostty_surface_new_tmux`. Returns null if no session
+    /// with the given id is registered.
+    export fn ghostty_app_tmux_session_lookup(
+        app: *App,
+        session_id: u32,
+    ) ?*anyopaque {
+        const session = app.core_app.lookupTmuxSession(session_id) orelse return null;
+        return @ptrCast(session);
+    }
+
+    /// Look up the apprt Surface registered for a given (session_id, pane_id).
+    /// Returns null if the session is unknown or the pane has not been
+    /// registered yet. Used by Swift handlers for `tmux_new_split`,
+    /// `tmux_new_tab`, and `tmux_close_pane` to find the anchor / target
+    /// surface for the action.
+    export fn ghostty_surface_for_tmux_pane(
+        app: *App,
+        session_id: u32,
+        pane_id: u32,
+    ) ?*Surface {
+        const opaque_ptr = app.core_app.lookupTmuxPaneTermio(session_id, pane_id) orelse return null;
+        const termio_ptr: *termio.Termio = @ptrCast(@alignCast(opaque_ptr));
+        const core_surface: *CoreSurface = @alignCast(@fieldParentPtr("io", termio_ptr));
+        // The core surface stores its apprt Surface as `rt_surface`; for the
+        // embedded apprt that's `*Surface` directly (unlike GTK which wraps it).
+        return core_surface.rt_surface;
+    }
+
+    /// Construct a new Surface backed by an existing tmux pane. `session` is
+    /// the opaque pointer returned by `ghostty_app_tmux_session_lookup`. The
+    /// `opts` struct is the same shape as for `ghostty_surface_new`, but the
+    /// command / working-directory / env / initial-input fields are ignored
+    /// (tmux owns the process).
+    export fn ghostty_surface_new_tmux(
+        app: *App,
+        opts: *const Surface.Options,
+        session: *anyopaque,
+        pane_id: u32,
+    ) ?*Surface {
+        return surface_new_tmux_(app, opts, session, pane_id) catch |err| {
+            log.err("error initializing tmux surface err={}", .{err});
+            return null;
+        };
+    }
+
+    fn surface_new_tmux_(
+        app: *App,
+        opts: *const Surface.Options,
+        session: *anyopaque,
+        pane_id: u32,
+    ) !*Surface {
+        var surface = try global.alloc.create(Surface);
+        errdefer global.alloc.destroy(surface);
+
+        const session_typed: *terminal.tmux.Session = @ptrCast(@alignCast(session));
+        try surface.initTmux(app, opts.*, session_typed, pane_id);
+        errdefer surface.deinit();
+
+        return surface;
     }
 
     export fn ghostty_surface_free(ptr: *Surface) void {

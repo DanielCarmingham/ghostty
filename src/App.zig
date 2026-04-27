@@ -1013,6 +1013,7 @@ test "App.lookupTmuxPaneTermio returns null when session unknown" {
     defer app.deinit();
 
     try testing.expect(app.lookupTmuxPaneTermio(0, 1) == null);
+    try testing.expect(app.lookupTmuxPaneTermio(99, 1) == null);
 }
 
 test "App.lookupTmuxPaneTermio returns null when pane unregistered" {
@@ -1043,8 +1044,10 @@ test "App.lookupTmuxPaneTermio returns the registered termio pointer" {
     const session = try app.tmuxAttach(@ptrCast(&fake_surface), @ptrCast(&fake_rt));
 
     var fake_termio: u8 = 0;
-    try session.pane_termios.put(alloc, 42, @ptrCast(&fake_termio));
+    try session.pane_termios.put(session.alloc, 42, @ptrCast(&fake_termio));
 
     const got = app.lookupTmuxPaneTermio(session.id, 42);
     try testing.expect(got == @as(?*anyopaque, @ptrCast(&fake_termio)));
+    // Adjacent pane id should not collide with the registered one.
+    try testing.expect(app.lookupTmuxPaneTermio(session.id, 43) == null);
 }
